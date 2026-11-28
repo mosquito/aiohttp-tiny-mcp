@@ -14,6 +14,7 @@ from aiohttp_tiny_mcp.storage.sessions import DEFAULT_TTL_SECONDS, MemorySession
 
 from .caching import Cache, CacheHint, checked_cache_hints
 from .exchange import Exchange, Instance
+from .middleware import Middleware
 from .request_state import DEFAULT_TTL_SECONDS as STATE_TTL_SECONDS
 from .request_state import RequestStates
 from .resource_tools import PROMPT_SCHEME, RESOURCE_TOOL_NAMES, resource_tool_specs
@@ -52,6 +53,7 @@ class Registry:
         cache_hints: Mapping[str, CacheHint] | None = None,
         icons: Sequence[Icon | Icons] | None = None,
         website_url: str | None = None,
+        middlewares: Sequence[Middleware] = (),
     ) -> None:
         self.info = Implementation(
             name=name, version=version, icons=expand_icons(icons), website_url=website_url
@@ -65,6 +67,8 @@ class Registry:
         self.page_size = page_size
         #: The freshness a cacheable method answers with where nothing else states it.
         self.cache_hints = checked_cache_hints(cache_hints)
+        #: Functions that run around each call. The first one is the outermost.
+        self.middlewares: tuple[Middleware, ...] = tuple(middlewares)
         self.resource_tools = resource_tools
         self.resource_tool_specs = resource_tool_specs() if resource_tools else {}
         self.request_state = RequestStates(self.session_store, request_state_ttl_seconds)

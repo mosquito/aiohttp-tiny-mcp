@@ -72,6 +72,16 @@ resource URIs. Loading directories requires `aiohttp-tiny-mcp[skills]`.
    :members:
 ```
 
+## Middlewares
+
+See [Middlewares](../guide/middlewares.md). Pass them to `Registry(middlewares=...)`.
+
+```{eval-rst}
+.. autodata:: aiohttp_tiny_mcp.Handler
+
+.. autodata:: aiohttp_tiny_mcp.Middleware
+```
+
 ## Sessions and state
 
 ```{eval-rst}

@@ -55,6 +55,7 @@ guide/prompts
 guide/completion
 guide/exchange
 guide/dependencies
+guide/middlewares
 guide/auth
 guide/testing
 guide/asking

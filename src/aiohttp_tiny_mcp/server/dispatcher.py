@@ -52,6 +52,7 @@ from aiohttp_tiny_mcp.protocol.models import (
 
 from .caching import Cache
 from .exchange import Exchange, waiting_for
+from .middleware import chain
 from .registry import Registry
 from .request_state import RequestStates, protect_request_state, restore_request_state
 from .resource_auth import resource_refusal, visible_resource
@@ -105,12 +106,16 @@ Entry = TypeVar("Entry")
 class Dispatcher:
     def __init__(self, registry: Registry) -> None:
         self.registry = registry
+        self.handler = chain(registry.middlewares, self.serve)
 
     @property
     def request_state(self) -> RequestStates:
         return self.registry.request_state
 
     async def run(self, ex: Exchange) -> Outcome:
+        return await self.handler(ex)
+
+    async def serve(self, ex: Exchange) -> Outcome:
         resumed: str | None = None
         if ex.adapter.carries_state:
             resumed = ex.call.state if isinstance(ex.call.state, str) else None
