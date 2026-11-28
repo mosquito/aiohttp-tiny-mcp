@@ -13,7 +13,14 @@ import aiohttp
 from aiohttp_tiny_mcp.protocol.models import Implementation
 from aiohttp_tiny_mcp.transport.sse import read_sse
 
-from .base import AdapterChoice, BaseClient, CompletionProvider, Elicitor, TransportError
+from .base import (
+    AdapterChoice,
+    BaseClient,
+    CompletionProvider,
+    Elicitor,
+    TransportError,
+    is_error,
+)
 from .oauth import OAuth, OAuthError
 
 ANSWER_METHOD = "elicitation/create"
@@ -32,7 +39,11 @@ def is_message(frame: Any) -> TypeGuard[dict[str, Any]]:
     """Return whether `frame` is a JSON-RPC request, notification, result, or error."""
     if not isinstance(frame, dict):
         return False
-    return "method" in frame or "result" in frame or isinstance(frame.get("error"), dict)
+    if isinstance(frame.get("method"), str):
+        return True
+    if "result" in frame:
+        return "id" in frame
+    return is_error(frame.get("error"))
 
 
 async def frames(resp: aiohttp.ClientResponse) -> AsyncIterator[dict[str, Any]]:

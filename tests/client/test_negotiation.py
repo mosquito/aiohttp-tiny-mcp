@@ -374,6 +374,77 @@ async def test_a_5xx_json_reply_that_is_not_json_rpc_keeps_its_status():
     assert seen == ["server/discover"]
 
 
+async def test_a_4xx_json_reply_with_an_error_that_has_no_code_gets_the_handshake():
+    def answer(body, request):
+        if body["method"] == "initialize":
+            return result(body, INITIALIZED)
+        return web.json_response({"error": {"message": "Method Not Allowed"}}, status=405)
+
+    async with scripted(answer) as (url, seen):
+        async with Client(url) as client:
+            await client.initialize()
+
+    assert seen == ["server/discover", "initialize", "notifications/initialized"]
+    assert client.negotiated == LEGACY
+
+
+async def test_a_5xx_json_reply_with_a_text_error_code_propagates(caplog):
+    def answer(body, request):
+        failure = {"code": "secret-token-in-the-code", "message": "Bad Gateway"}
+        return web.json_response({"error": failure}, status=502)
+
+    async with scripted(answer) as (url, seen):
+        async with Client(url) as client:
+            with pytest.raises(TransportError) as raised:
+                await client.initialize()
+
+    assert raised.value.data == {"status": 502}
+    assert seen == ["server/discover"]
+    assert "secret-token" not in caplog.text
+
+
+@pytest.mark.parametrize("answered", [None, [], "text", 7])
+async def test_a_probe_result_that_is_not_an_object_gets_the_handshake(answered):
+    def answer(body, request):
+        if body["method"] == "initialize":
+            return result(body, INITIALIZED)
+        return result(body, answered)
+
+    async with scripted(answer) as (url, seen):
+        async with Client(url) as client:
+            await client.initialize()
+
+    assert seen == ["server/discover", "initialize", "notifications/initialized"]
+    assert client.negotiated == LEGACY
+
+
+async def test_a_supported_list_of_another_error_is_not_a_list_of_revisions():
+    offered: list[str] = []
+
+    def answer(body, request):
+        if body["method"] == "initialize":
+            offered.append(body["params"]["protocolVersion"])
+            return result(body, INITIALIZED)
+        # This refusal is not about the revision. Its list names methods.
+        return error(body, -32601, {"supported": ["initialize", "tools/list"]}, status=200)
+
+    async with scripted(answer) as (url, seen):
+        async with Client(url) as client:
+            await client.initialize()
+
+    assert offered == [LEGACY]
+    assert client.negotiated == LEGACY
+
+
+async def test_a_reply_with_a_malformed_error_is_a_transport_error_over_stdio():
+    to_server, to_client = Pipe(), Pipe()
+    client = StdioClient(to_client.reader, to_server, LEGACY)
+    to_client.write(b'{"jsonrpc": "2.0", "id": 1, "error": {"message": "no code"}}\n')
+
+    with pytest.raises(TransportError, match="malformed"):
+        await client.initialize()
+
+
 async def test_a_5xx_reply_propagates_and_is_not_a_downgrade():
     def answer(body, request):
         return web.Response(status=502, text="Bad Gateway")
@@ -461,7 +532,8 @@ async def test_a_handshake_refusal_that_names_an_older_revision_gets_that_revisi
         if body["method"] == "initialize":
             offered.append(body["params"]["protocolVersion"])
             if offered[-1] != "2025-03-26":
-                return error(body, -32600, {"supported": ["2025-03-26"]})
+                refused = {"supported": ["2025-03-26"], "requested": offered[-1]}
+                return error(body, -32600, refused)
             return result(body, {**INITIALIZED, "protocolVersion": "2025-03-26"})
         # The probe refusal names no revision.
         return web.Response(status=405, text="Method Not Allowed")

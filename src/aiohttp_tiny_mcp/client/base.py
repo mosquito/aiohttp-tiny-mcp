@@ -69,6 +69,11 @@ class TransportError(ClientError):
     """
 
 
+def is_error(error: Any) -> bool:
+    """Return whether `error` is a JSON-RPC error object: a mapping with an integer code."""
+    return isinstance(error, Mapping) and type(error.get("code")) is int
+
+
 AdapterChoice = Adapter | AdapterSet | str | None
 """How a client selects its protocol revision.
 
@@ -248,7 +253,9 @@ class BaseClient(ABC):
             raise TransportError(-32000, f"{method} ended without a reply")
         if "error" in body:
             error = body["error"]
-            raise ClientError(error["code"], error["message"], error.get("data"))
+            if not is_error(error):
+                raise TransportError(-32000, f"{method} got a malformed JSON-RPC error")
+            raise ClientError(error["code"], str(error.get("message", "")), error.get("data"))
         return body["result"]
 
     async def notify(self, method: str, params: Params) -> None:
@@ -464,13 +471,20 @@ class BaseClient(ABC):
 
 
 def supported_versions(error: ClientError) -> list[str] | None:
-    """Return the revisions that a refusal names in `data.supported`, if it names them."""
+    """Return the revisions that a refusal of a revision names in `data.supported`.
+
+    A refusal of a revision has the code `-32022`. An older revision has no
+    such code: its refusal holds `supported` together with `requested`. The
+    `supported` field of any other error is not a list of revisions.
+    """
     if not isinstance(error.data, Mapping):
         return None
-    supported = error.data.get("supported")
-    if not isinstance(supported, list):
+    if error.code != UNSUPPORTED_VERSION and "requested" not in error.data:
         return None
-    return [version for version in supported if isinstance(version, str)]
+    supported = error.data.get("supported")
+    if not isinstance(supported, list) or not all(isinstance(v, str) for v in supported):
+        return None
+    return list(supported)
 
 
 def refuses_modern(error: ClientError) -> bool:
@@ -558,7 +572,7 @@ async def negotiate(client: BaseClient, adapters: AdapterSet) -> dict[str, Any]:
                 raise
             log.warning("the server refused %s (%s), using a handshake", version, evidence(refusal))
         else:
-            listed = result.get("supportedVersions")
+            listed = result.get("supportedVersions") if isinstance(result, Mapping) else None
             # A list that is not a list of strings names no revision.
             well_formed = isinstance(listed, list) and all(isinstance(v, str) for v in listed)
             named = list(listed) if well_formed else None
