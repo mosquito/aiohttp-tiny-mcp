@@ -53,6 +53,7 @@ ASK_ROUNDS = 8
 ACKNOWLEDGED = "notifications/subscriptions/acknowledged"
 
 UNSUPPORTED_VERSION = -32022
+INVALID_REQUEST = -32600
 
 
 class ClientError(Exception):
@@ -470,16 +471,18 @@ class BaseClient(ABC):
         return CompleteResult.model_validate(result)
 
 
-def supported_versions(error: ClientError) -> list[str] | None:
-    """Return the revisions that a refusal of a revision names in `data.supported`.
+def supported_versions(error: ClientError, offered: str) -> list[str] | None:
+    """Return the revisions that a refusal of the `offered` revision names in `data.supported`.
 
     A refusal of a revision has the code `-32022`. An older revision has no
-    such code: its refusal holds `supported` together with `requested`. The
-    `supported` field of any other error is not a list of revisions.
+    such code: its refusal has the code `-32600` and holds `supported` together
+    with the offered revision in `requested`. The `supported` field of any
+    other error is not a list of revisions.
     """
     if not isinstance(error.data, Mapping):
         return None
-    if error.code != UNSUPPORTED_VERSION and "requested" not in error.data:
+    older = error.code == INVALID_REQUEST and error.data.get("requested") == offered
+    if error.code != UNSUPPORTED_VERSION and not older:
         return None
     supported = error.data.get("supported")
     if not isinstance(supported, list) or not all(isinstance(v, str) for v in supported):
@@ -528,7 +531,7 @@ async def open_handshake(
         try:
             return await client.handshake()
         except ClientError as refusal:
-            other = first_shared(handshake, supported_versions(refusal))
+            other = first_shared(handshake, supported_versions(refusal, version))
             if other is None or other == version or attempt != 0:
                 raise
             version = other
@@ -562,7 +565,7 @@ async def negotiate(client: BaseClient, adapters: AdapterSet) -> dict[str, Any]:
         except ClientError as refusal:
             if not refuses_modern(refusal):
                 raise
-            named = supported_versions(refusal)
+            named = supported_versions(refusal, version)
             shared = first_shared(modern, named)
             if refusal.code == UNSUPPORTED_VERSION and shared is not None and attempt == 0:
                 version = shared
@@ -596,7 +599,8 @@ async def negotiate(client: BaseClient, adapters: AdapterSet) -> dict[str, Any]:
         except ClientError as refusal:
             # This code from the handshake shows that the connection already
             # uses a revision without a handshake. Probe that revision one time.
-            shared = first_shared(modern, supported_versions(refusal))
+            offered = client.adapter.version
+            shared = first_shared(modern, supported_versions(refusal, offered))
             if refusal.code != UNSUPPORTED_VERSION or shared is None or attempt != 0:
                 raise
             version = shared

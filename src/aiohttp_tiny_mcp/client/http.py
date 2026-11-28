@@ -36,14 +36,17 @@ BODY_EXCERPT = 120
 
 
 def is_message(frame: Any) -> TypeGuard[dict[str, Any]]:
-    """Return whether `frame` is a JSON-RPC request, notification, result, or error."""
-    if not isinstance(frame, dict):
+    """Return whether `frame` is a JSON-RPC request, notification, result, or error.
+
+    An error can have a null `id`: the server refused the request before it read the id.
+    """
+    if not isinstance(frame, dict) or frame.get("jsonrpc") != "2.0":
         return False
     if isinstance(frame.get("method"), str):
         return True
     if "result" in frame:
         return "id" in frame
-    return is_error(frame.get("error"))
+    return "id" in frame and is_error(frame.get("error"))
 
 
 async def frames(resp: aiohttp.ClientResponse) -> AsyncIterator[dict[str, Any]]:

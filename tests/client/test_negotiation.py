@@ -436,6 +436,85 @@ async def test_a_supported_list_of_another_error_is_not_a_list_of_revisions():
     assert client.negotiated == LEGACY
 
 
+async def test_a_method_list_with_a_requested_field_is_not_a_list_of_revisions():
+    offered: list[str] = []
+
+    def answer(body, request):
+        if body["method"] == "initialize":
+            offered.append(body["params"]["protocolVersion"])
+            return result(body, INITIALIZED)
+        refused = {"supported": ["initialize"], "requested": "server/discover"}
+        return error(body, -32601, refused, status=200)
+
+    async with scripted(answer) as (url, seen):
+        async with Client(url) as client:
+            await client.initialize()
+
+    assert offered == [LEGACY]
+    assert client.negotiated == LEGACY
+
+
+@pytest.mark.parametrize(
+    ("code", "requested"),
+    [
+        # The code is not the code of an older refusal of a revision.
+        (-32602, MODERN),
+        # The refusal is about a revision that the client did not offer.
+        (-32600, "2099-01-01"),
+    ],
+)
+async def test_an_older_refusal_needs_its_code_and_the_offered_revision(code: int, requested: str):
+    offered: list[str] = []
+
+    def answer(body, request):
+        if body["method"] == "initialize":
+            offered.append(body["params"]["protocolVersion"])
+            return result(body, INITIALIZED)
+        return error(body, code, {"supported": ["2027-01-01"], "requested": requested})
+
+    async with scripted(answer) as (url, seen):
+        async with Client(url) as client:
+            await client.initialize()
+
+    assert offered == [LEGACY]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"error": {"code": 502, "message": "Bad Gateway"}},
+        {"id": None, "error": {"code": 502, "message": "Bad Gateway"}},
+        {"jsonrpc": "2.0", "error": {"code": 502, "message": "Bad Gateway"}},
+        {"jsonrpc": "1.0", "id": 1, "result": {}},
+    ],
+)
+async def test_a_5xx_json_reply_without_the_json_rpc_envelope_propagates(reply):
+    def answer(body, request):
+        return web.json_response(reply, status=502)
+
+    async with scripted(answer) as (url, seen):
+        async with Client(url) as client:
+            with pytest.raises(TransportError) as raised:
+                await client.initialize()
+
+    assert raised.value.data == {"status": 502}
+    assert seen == ["server/discover"]
+
+
+async def test_a_refusal_with_a_null_id_is_a_json_rpc_error():
+    def answer(body, request):
+        if body["method"] == "initialize":
+            return result(body, INITIALIZED)
+        failure = {"code": -32600, "message": "refused"}
+        return web.json_response({"jsonrpc": "2.0", "id": None, "error": failure}, status=502)
+
+    async with scripted(answer) as (url, seen):
+        async with Client(url) as client:
+            await client.initialize()
+
+    assert seen == ["server/discover", "initialize", "notifications/initialized"]
+
+
 async def test_a_reply_with_a_malformed_error_is_a_transport_error_over_stdio():
     to_server, to_client = Pipe(), Pipe()
     client = StdioClient(to_client.reader, to_server, LEGACY)
