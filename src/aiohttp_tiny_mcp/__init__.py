@@ -27,7 +27,13 @@ from .icons import Icons
 from .protocol.core import (
     Answer,
     AnswerAction,
+    Failure,
+    FailureKind,
     NeedInput,
+    NeedsInput,
+    Operation,
+    Outcome,
+    Value,
     elicit,
     elicit_accept,
     elicit_cancel,
@@ -56,6 +62,7 @@ from .protocol.selection import AdapterSet
 from .server.caching import Cache, CacheHint
 from .server.exchange import Exchange
 from .server.http import Endpoint
+from .server.middleware import Handler, Middleware
 from .server.registry import Registry
 from .server.request_state import RequestStates
 from .server.sse import SseEndpoint
@@ -96,7 +103,10 @@ __all__ = [
     "SSEResponse",
     "Exchange",
     "Extension",
+    "Failure",
+    "FailureKind",
     "GetPromptResult",
+    "Handler",
     "Header",
     "Hint",
     "Icon",
@@ -106,7 +116,11 @@ __all__ = [
     "MemoryHub",
     "MemorySessionStore",
     "MethodFilter",
+    "Middleware",
     "NeedInput",
+    "NeedsInput",
+    "Operation",
+    "Outcome",
     "namespace",
     "PromptMessage",
     "Principal",
@@ -125,6 +139,7 @@ __all__ = [
     "TextContent",
     "TextResourceContents",
     "Unauthorized",
+    "Value",
     "elicit",
     "elicit_accept",
     "elicit_cancel",
