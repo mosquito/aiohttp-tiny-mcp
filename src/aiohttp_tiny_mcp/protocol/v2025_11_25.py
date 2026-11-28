@@ -100,6 +100,11 @@ class Adapter2025_11_25(Adapter):  # noqa: N801 -- revision date, greppable agai
     can_push_ask: ClassVar[bool] = True
     #: Sampling requests can be pushed on all handshake revisions.
     can_push_request: ClassVar[bool] = True
+    #: The revisions that `initialize` can name. `AdapterSet` narrows them to its own.
+    served_versions: frozenset[str] = LEGACY_VERSIONS
+
+    def bind(self, versions: tuple[str, ...]) -> None:
+        self.served_versions = LEGACY_VERSIONS & frozenset(versions)
 
     def params_model(self, operation: Operation) -> type[Params]:
         return PARAMS_MODELS.get(operation, Params)
@@ -132,7 +137,8 @@ class Adapter2025_11_25(Adapter):  # noqa: N801 -- revision date, greppable agai
         requested = (
             call.params.protocol_version if isinstance(call.params, InitializeParams) else None
         )
-        version = requested if requested in LEGACY_VERSIONS else self.version
+        # Name the requested revision only if this server serves it.
+        version = requested if requested in self.served_versions else self.version
         return InitializeResult(
             protocol_version=version,
             capabilities=self.capabilities(registry),
