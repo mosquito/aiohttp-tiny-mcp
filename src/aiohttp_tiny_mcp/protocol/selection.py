@@ -49,6 +49,18 @@ class AdapterSet:
     def versions(self) -> tuple[str, ...]:
         return tuple(sorted({a.version for a in self.adapters}, reverse=True))
 
+    @property
+    def modern(self) -> tuple[Adapter, ...]:
+        """The adapters that have no handshake, newest first."""
+        found = [adapter for adapter in self.adapters if not adapter.has_handshake]
+        return tuple(sorted(found, key=lambda adapter: adapter.version, reverse=True))
+
+    @property
+    def handshake(self) -> tuple[Adapter, ...]:
+        """The adapters that start with `initialize`, newest first."""
+        found = [adapter for adapter in self.adapters if adapter.has_handshake]
+        return tuple(sorted(found, key=lambda adapter: adapter.version, reverse=True))
+
     def select(self, pre: Preamble, session_version: str | None = None) -> Adapter:
         if pre.parse_error:
             return self.fallback()

@@ -1,8 +1,8 @@
 # The client
 
-`Client` speaks one revision -- whichever adapter it is given -- and the calling
-code is the same for all of them. `StdioClient` offers the same MCP calls over a
-subprocess's standard streams.
+`Client` negotiates the protocol revision with the server, or it uses the one
+adapter that you give it. The calling code is the same for all revisions.
+`StdioClient` offers the same MCP calls over a subprocess's standard streams.
 
 For protected HTTP servers, use [Client OAuth](client-oauth.md) for browser login
 and token refresh, or [Sending credentials](auth.md#sending-credentials) for
@@ -87,12 +87,76 @@ assert versions == [
 ]
 ```
 
-There is no negotiation on the client side: pick the newest the server supports,
-or the one you mean to test. A server that cannot speak it refuses and names
-what it does support, rather than leaving the client to guess.
+### Automatic revision
 
-A server restricted to the older revisions is built by giving the endpoint a
-narrower set:
+A client that receives no adapter negotiates the revision in `initialize()`.
+
+<!-- name: async test_client_negotiation; fixtures: serve -->
+```python
+from aiohttp_tiny_mcp import Client, Registry
+
+registry = Registry("demo", "1.0")
+url = await serve(registry)
+
+async with Client(url) as client:
+    assert client.negotiated is None
+    await client.initialize()
+
+assert client.negotiated == "2026-07-28"
+assert client.adapter.version == "2026-07-28"
+```
+
+The client first sends `server/discover` on the newest revision that has no
+handshake. A server that serves this revision answers, and the negotiation
+adds no request. If the server refuses, the client sends the `initialize`
+handshake. A refusal usually names the revisions that the server supports in
+`data.supported`. The client uses the newest of these that it has. If the
+refusal names none, the client offers `2025-11-25`. `client.negotiated` names
+the revision in use. The negotiation runs one time for each client.
+
+A server that has only handshake revisions costs one refused request before
+the handshake. With OAuth, that request can also get a token. Give the client a
+revision when you know it.
+
+The client falls back to the handshake after these replies to the probe:
+
+- A JSON-RPC error.
+- An HTTP `4xx` reply that is not a JSON-RPC message. A wrong address gives the
+  same reply.
+- A `server/discover` result that does not list the probed revision.
+
+The client logs each fallback at `WARNING` with the revision and the HTTP
+status or the JSON-RPC code. The log does not quote the reply body, because the
+body can hold a credential.
+
+These errors propagate, and the client does not fall back:
+
+- A connection error.
+- An HTTP `5xx` reply that is not a JSON-RPC message. It raises
+  `TransportError`, a subclass of `ClientError`, and `data["status"]` holds the
+  status.
+- A refusal or a `server/discover` result that names only revisions unknown to
+  this client.
+
+The client does not send the session id of a refused request with the next
+request.
+
+In the handshake, the client keeps the adapter that it offered. It does not
+change to an older revision that the server names in `protocolVersion` of the
+result.
+
+### Explicit revision
+
+Give the client a revision string, an `Adapter`, or an `AdapterSet`:
+
+- `Client(url, "2025-11-25")` and `Client(url, adapter)` use that one revision
+  and send no probe.
+- `Client(url, adapters)` negotiates among the revisions of that `AdapterSet`
+  only.
+
+A server that cannot serve an explicit revision refuses the request and names
+the revisions that it supports. Give the endpoint a narrower set to build a
+server that has only older revisions:
 
 <!-- name: async test_client_version; fixtures: serve -->
 ```python

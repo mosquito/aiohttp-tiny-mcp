@@ -8,10 +8,9 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from typing import Any, Protocol, runtime_checkable
 
-from aiohttp_tiny_mcp.protocol.adapter import Adapter
 from aiohttp_tiny_mcp.protocol.models import Implementation
 
-from .base import BaseClient, ClientError, CompletionProvider, Elicitor
+from .base import AdapterChoice, BaseClient, CompletionProvider, Elicitor, TransportError
 
 DEFAULT_STREAM_LIMIT = 1024 * 1024
 
@@ -30,7 +29,7 @@ class StdioClient(BaseClient):
         self,
         reader: asyncio.StreamReader,
         writer: ByteWriter,
-        adapter: Adapter,
+        adapter: AdapterChoice = None,
         *,
         client_info: Implementation | None = None,
         on_ask: Elicitor | None = None,
@@ -60,7 +59,7 @@ class StdioClient(BaseClient):
         while True:
             line = await self.reader.readline()
             if not line:
-                raise ClientError(-32000, "stdio server closed the stream before replying")
+                raise TransportError(-32000, "stdio server closed the stream before replying")
             yield json.loads(line)
 
     async def send_notification(self, envelope: dict[str, Any], *, method: str) -> None:
@@ -77,7 +76,7 @@ class StdioClient(BaseClient):
     async def spawn(
         cls,
         *cmd: str,
-        adapter: Adapter,
+        adapter: AdapterChoice = None,
         client_info: Implementation | None = None,
         on_ask: Elicitor | None = None,
         on_completion: CompletionProvider | None = None,

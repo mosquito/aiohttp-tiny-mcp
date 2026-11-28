@@ -139,6 +139,12 @@ actual discovery or initialization exchange instead of assuming support from a
 product name. The bundled console can select each supported revision and show
 the wire messages.
 
+The bundled `Client` negotiates the revision when you give it no adapter. It
+probes `2026-07-28` with `server/discover`, and it falls back to the
+`initialize` handshake of the newest revision that the server names.
+`client.negotiated` names the result.
+See [Automatic revision](../guide/client.md#automatic-revision).
+
 For Skills, both the protocol revision and the extension declaration matter.
 On `2026-07-28`, check `capabilities.extensions` before calling `skills/list`
 or `skills/get`. On older revisions, use the resource fallback. A client that

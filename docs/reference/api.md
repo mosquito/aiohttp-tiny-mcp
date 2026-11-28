@@ -261,6 +261,8 @@ The classes below provide the API reference.
    :members: spawn
 
 .. autoclass:: aiohttp_tiny_mcp.ClientError
+
+.. autoclass:: aiohttp_tiny_mcp.TransportError
 ```
 
 ## Revisions

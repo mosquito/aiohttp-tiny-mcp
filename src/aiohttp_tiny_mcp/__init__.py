@@ -16,7 +16,7 @@ from .auth import (
     Unauthorized,
     principal_from_claims,
 )
-from .client.base import ClientError, CompletionProvider, Elicitor
+from .client.base import ClientError, CompletionProvider, Elicitor, TransportError
 from .client.callback import OAuthCallback
 from .client.http import Client
 from .client.loopback import LoopbackCallback
@@ -138,6 +138,7 @@ __all__ = [
     "TokenVerifier",
     "TextContent",
     "TextResourceContents",
+    "TransportError",
     "Unauthorized",
     "Value",
     "elicit",
