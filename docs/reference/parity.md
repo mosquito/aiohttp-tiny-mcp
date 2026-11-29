@@ -124,6 +124,11 @@ removes replay. See
 application opens one client for each server and gives each client a label.
 See [Several servers](../guide/client.md#several-servers).
 
+**Tools from a plain function signature.** The arguments of a tool are a
+pydantic model. The model is the contract that the adapters project onto each
+revision, and it keeps the arguments apart from the dependencies that the
+server injects by type.
+
 ## What costs something
 
 Two, worth knowing before you rely on them.
