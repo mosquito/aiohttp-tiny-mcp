@@ -72,6 +72,13 @@ the reserved variable once. For example, `tmp/a%20b.png` yields
 `tmp/a b.png`, and `tmp/a%2520b.png` yields `tmp/a%20b.png`.
 Simple variables keep percent escapes in the value passed to the handler.
 
+:::{warning}
+The client controls the value of a variable. A value of `{+path}` can contain
+`..`, `/` and an absolute path, and `%2E%2E%2F` arrives as `../`. This package
+does not examine the value. A handler that joins it onto a directory must keep
+the result inside that directory itself.
+:::
+
 A variable name starts with a letter or `_`, and continues with letters, digits
 or `_`. Registration refuses a URI that breaks the form: an unclosed or
 unopened brace, a name of another shape, the same name twice, and two variables

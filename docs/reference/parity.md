@@ -124,6 +124,24 @@ removes replay. See
 application opens one client for each server and gives each client a label.
 See [Several servers](../guide/client.md#several-servers).
 
+**Tools from a plain function signature.** The arguments of a tool are a
+pydantic model. The model is the contract that the adapters project onto each
+revision, and it keeps the arguments apart from the dependencies that the
+server injects by type.
+
+**A command-line interface.** This package has no command that runs or
+installs a server. The application owns its entry point: it runs an aiohttp
+application or calls `run_stdio`.
+
+**A public in-process transport.** `aiohttp_tiny_mcp.testing` connects a
+client to a server without a socket, for tests. It has no compatibility
+promise. An application that embeds a server connects `serve_stdio` and
+`StdioClient` itself.
+
+**Path safety for resource templates.** This package does not examine the
+value of a template variable. A handler that reads files keeps the path inside
+its directory itself. See [Resources](../guide/resources.md).
+
 ## What costs something
 
 Two, worth knowing before you rely on them.
