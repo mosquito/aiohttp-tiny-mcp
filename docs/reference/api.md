@@ -25,10 +25,21 @@
 
 .. autoclass:: aiohttp_tiny_mcp.extensions.skills.Skills
    :members: from_directory
+
+.. autoclass:: aiohttp_tiny_mcp.extensions.tasks.Tasks
+
+.. autoclass:: aiohttp_tiny_mcp.TaskHandle
+
+.. autoclass:: aiohttp_tiny_mcp.TaskStatus
+   :members: is_final
+
+.. autoclass:: aiohttp_tiny_mcp.server.task_records.TaskRecords
+   :members: set_result, set_error, set_status, set_cancelled, find
 ```
 
-See [Extensions and skills](../guide/extensions.md) for registration and legacy
-resource URIs. Loading directories requires `aiohttp-tiny-mcp[skills]`.
+See [Extensions and skills](../guide/extensions.md) for registration, resources
+and tools, and [Tasks](../guide/tasks.md) for tools that return a task. Loading
+directories requires `aiohttp-tiny-mcp[skills]`.
 
 ## Serving it
 

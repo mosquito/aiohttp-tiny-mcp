@@ -3,13 +3,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from urllib.parse import quote
 
 import pytest
 from pydantic import BaseModel
 
 from aiohttp_tiny_mcp import Client, ClientError, Extension, Registry
-from aiohttp_tiny_mcp.extensions.skills import SKILLS_EXTENSION, Skills
+from aiohttp_tiny_mcp.extensions.skills import SKILLS_EXTENSION, SKILLS_LIST, Skills
 from aiohttp_tiny_mcp.protocol.models import ListParams
 from aiohttp_tiny_mcp.protocol.selection import AdapterSet
 from aiohttp_tiny_mcp.testing import connect, over_http, pick, serving
@@ -68,8 +67,11 @@ async def test_skill_manifest_matches_every_resource_and_snapshot(tmp_path, tran
         found = await client.request_method("skills/get", {"uri": entry["uri"]})
         assert found["skill"] == entry
         assert {item.uri for item in await client.list_resources()} == {
-            item["uri"] for item in entry["resources"]
+            "skills://list",
+            "skill://deploy",
         }
+        templates = [item.uri_template for item in await client.list_resource_templates()]
+        assert templates == ["skill://deploy/{+path}"]
         for resource in entry["resources"]:
             contents = (await client.read_resource(resource["uri"])).contents[0]
             data = (
@@ -90,10 +92,9 @@ async def test_skill_manifest_matches_every_resource_and_snapshot(tmp_path, tran
             with pytest.raises(ClientError) as error:
                 await client.request_method(method, params)
             assert error.value.code == -32602
-        with pytest.raises(ClientError):
-            await client.read_resource("skill://deploy/../secret")
-        with pytest.raises(ClientError):
-            await client.read_resource(f"mcp-extensions://{SKILLS_EXTENSION}/manifest.json")
+        for missing in ("skill://deploy/../secret", "skill://deploy/missing.md", "skill://deploy/"):
+            with pytest.raises(ClientError, match="resource not found"):
+                await client.read_resource(missing)
 
 
 async def test_nested_skills_are_flat_and_paginated_with_complete_manifests(tmp_path):
@@ -120,46 +121,126 @@ async def test_nested_skills_are_flat_and_paginated_with_complete_manifests(tmp_
         assert entries[0]["resources"][1] == entries[1]["resources"][0]
 
 
-async def test_single_skill_directory_and_legacy_uri(tmp_path):
+@pytest.mark.parametrize("version", tuple(AdapterSet.default().by_version))
+async def test_each_revision_lists_the_skills_and_reads_their_files(tmp_path, version):
     directory = write_skill(tmp_path)
-    registry = Registry("legacy", "1")
-    registry.extension(Skills.from_directory(directory))
+    (directory / "references").mkdir()
+    (directory / "references/deployment.md").write_text("Check the service.\n")
+    (directory / "image.bin").write_bytes(b"\x00\xff\x80")
+    registry = Registry("skills", "1")
+    registry.extension(Skills.from_directory(tmp_path))
+    async with connect(registry, adapter=version) as client:
+        resources = {item.uri: item for item in await client.list_resources()}
+        assert set(resources) == {SKILLS_LIST, "skill://deploy"}
+        assert resources["skill://deploy"].name == "deploy"
+        assert resources["skill://deploy"].description == "Deploy the application."
+        assert resources["skill://deploy"].mime_type == "inode/directory"
+        assert resources[SKILLS_LIST].mime_type == "application/json"
+        (template,) = await client.list_resource_templates()
+        if version in ("2026-07-28", "2025-11-25"):
+            # These revisions carry icons.
+            assert resources[SKILLS_LIST].icons
+            assert resources["skill://deploy"].icons
+            assert template.icons
+
+        listing = (await client.read_resource(SKILLS_LIST)).contents[0]
+        assert listing.mime_type == "application/json"
+        assert json.loads(listing.text) == {
+            "skills": [
+                {
+                    "uri": "skill://deploy/SKILL.md",
+                    "root": "skill://deploy",
+                    "frontmatter": {"name": "deploy", "description": "Deploy the application."},
+                }
+            ]
+        }
+
+        root = (await client.read_resource("skill://deploy")).contents[0]
+        assert root.mime_type == "application/json"
+        skill = json.loads(root.text)
+        assert skill == (await client.request_method("skills/get", {"uri": skill["uri"]}))["skill"]
+        assert [item["uri"] for item in skill["resources"]] == [
+            "skill://deploy/SKILL.md",
+            "skill://deploy/image.bin",
+            "skill://deploy/references/deployment.md",
+        ]
+
+        document = (await client.read_resource("skill://deploy/SKILL.md")).contents[0]
+        assert document.uri == "skill://deploy/SKILL.md"
+        assert document.mime_type == "text/markdown"
+        assert document.text == (directory / "SKILL.md").read_text()
+        nested = (await client.read_resource("skill://deploy/references/deployment.md")).contents[0]
+        assert nested.text == "Check the service.\n"
+        image = (await client.read_resource("skill://deploy/image.bin")).contents[0]
+        assert base64.b64decode(image.blob) == b"\x00\xff\x80"
+
+
+async def test_a_nested_skill_has_its_own_root_and_its_own_files(tmp_path):
+    outer = write_skill(tmp_path, "outer")
+    inner = write_skill(outer, "inner")
+    (inner / "notes.md").write_text("inner notes\n")
+    registry = Registry("skills", "1")
+    registry.extension(Skills.from_directory(tmp_path))
     async with connect(registry, adapter="2025-11-25") as client:
-        uri = f"mcp-extensions://{SKILLS_EXTENSION}/deploy/SKILL.md"
-        assert uri in {item.uri for item in await client.list_resources()}
-        result = await client.read_resource(uri)
-        assert result.contents[0].text == (directory / "SKILL.md").read_text()
-        prefix = f"mcp-extensions://{SKILLS_EXTENSION}/"
-        listing = json.loads((await client.read_resource(prefix + "skills/list")).contents[0].text)
-        assert listing["skills"][0]["uri"] == uri
-        assert listing["skills"][0]["resources"][0]["uri"] == uri
-        params = quote(json.dumps({"uri": uri}), safe="")
-        detail = await client.read_resource(prefix + "skills/get?params=" + params)
-        assert json.loads(detail.contents[0].text)["skill"] == listing["skills"][0]
+        assert {item.uri for item in await client.list_resources()} == {
+            SKILLS_LIST,
+            "skill://outer",
+            "skill://outer/inner",
+        }
+        assert {item.uri_template for item in await client.list_resource_templates()} == {
+            "skill://outer/{+path}",
+            "skill://outer/inner/{+path}",
+        }
+        listing = json.loads((await client.read_resource(SKILLS_LIST)).contents[0].text)
+        assert [item["root"] for item in listing["skills"]] == [
+            "skill://outer",
+            "skill://outer/inner",
+        ]
+        inner_root = json.loads(
+            (await client.read_resource("skill://outer/inner")).contents[0].text
+        )
+        assert inner_root["uri"] == "skill://outer/inner/SKILL.md"
+        notes = (await client.read_resource("skill://outer/inner/notes.md")).contents[0]
+        assert notes.text == "inner notes\n"
+        assert notes.uri == "skill://outer/inner/notes.md"
 
 
 @pytest.mark.parametrize("version", tuple(AdapterSet.default().by_version))
-@pytest.mark.parametrize("live", [False, True], ids=["snapshot", "live"])
-async def test_resource_tools_list_and_read_skill_files(tmp_path, version, live):
+async def test_the_resource_tools_find_the_skills_and_read_their_files(tmp_path, version):
+    directory = write_skill(tmp_path)
+    registry = Registry("skills", "1")
+    registry.extension(Skills.from_directory(directory))
+    adapter = pick(version)
+    async with serving(registry) as url, Client(url + "?resources=tool", adapter) as client:
+        await client.initialize()
+        listed = await client.call_tool("mcp_resources_list", {"query": "skill"})
+        items = json.loads(listed.content[0].text)["items"]
+        assert [item.get("uri") or item.get("uriTemplate") for item in items] == [
+            "skill://deploy",
+            SKILLS_LIST,
+            "skill://deploy/{+path}",
+        ]
+        catalogue = await client.call_tool("mcp_resources_read", {"uri": SKILLS_LIST})
+        text = json.loads(catalogue.content[0].text)["contents"][0]["text"]
+        (skill,) = json.loads(text)["skills"]
+        result = await client.call_tool("mcp_resources_read", {"uri": skill["uri"]})
+        body = (directory / "SKILL.md").read_text()
+        assert json.loads(result.content[0].text)["contents"][0]["text"] == body
+
+
+@pytest.mark.parametrize("version", tuple(AdapterSet.default().by_version))
+async def test_resource_tools_list_and_read_a_live_skill_file(version):
     registry = Registry("skills", "1")
     uri = "skill://deploy/SKILL.md"
     body = "---\nname: deploy\ndescription: Deploy the application.\n---\nDeploy the blue release."
-    if live:
-        extension = Extension(SKILLS_EXTENSION)
+    extension = Extension(SKILLS_EXTENSION)
 
-        @extension.resource(uri, mime_type="text/markdown")
-        async def read_skill(args: EmptySkillArguments) -> str:
-            return body
-    else:
-        directory = write_skill(tmp_path)
-        body = (directory / "SKILL.md").read_text()
-        extension = Skills.from_directory(directory)
+    @extension.resource(uri, mime_type="text/markdown")
+    async def read_skill(args: EmptySkillArguments) -> str:
+        return body
+
     registry.extension(extension)
-
     adapter = pick(version)
-    if not adapter.supports_extensions:
-        uri = f"mcp-extensions://{SKILLS_EXTENSION}/deploy/SKILL.md"
-
     async with serving(registry) as url, Client(url + "?resources=tool", adapter) as client:
         await client.initialize()
         listed = await client.call_tool("mcp_resources_list", {"query": "SKILL.md"})
@@ -168,10 +249,9 @@ async def test_resource_tools_list_and_read_skill_files(tmp_path, version, live)
 
         result = await client.call_tool("mcp_resources_read", {"uri": entry["uri"]})
         assert json.loads(result.content[0].text)["contents"][0]["text"] == body
-        if live:
-            body = body.replace("blue", "green")
-            result = await client.call_tool("mcp_resources_read", {"uri": entry["uri"]})
-            assert "green release" in json.loads(result.content[0].text)["contents"][0]["text"]
+        body = body.replace("blue", "green")
+        result = await client.call_tool("mcp_resources_read", {"uri": entry["uri"]})
+        assert "green release" in json.loads(result.content[0].text)["contents"][0]["text"]
 
 
 async def test_resource_tools_do_not_enumerate_live_skill_template_instances():
@@ -248,3 +328,36 @@ def test_skill_limits_and_empty_directories(tmp_path, monkeypatch):
     monkeypatch.setattr("aiohttp_tiny_mcp.extensions.skills.MAX_BYTES", 10)
     with pytest.raises(ValueError, match="bytes"):
         Skills.from_directory(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("text", "description"),
+    [
+        (
+            "---\nname: deploy\ndescription: >\n  Deploy the app\n  and check it.\n---\nBody\n",
+            "Deploy the app and check it.\n",
+        ),
+        (
+            "---\nname: deploy\ndescription: |\n  first\n  ---\n  last\n---\nBody\n",
+            "first\n---\nlast\n",
+        ),
+        (
+            '---\nname: deploy\ndescription: "Deploy: the app"\n---\n- [ not YAML\n\tkey: : {\n',
+            "Deploy: the app",
+        ),
+        ("﻿---\nname: deploy\ndescription: With a mark\n---\nBody\n", "With a mark"),
+        ("---\nname: deploy\ndescription: No body\n---", "No body"),
+    ],
+    ids=["folded", "dashes in a value", "text that is not YAML", "byte order mark", "no text"],
+)
+async def test_the_loader_reads_only_the_frontmatter_of_a_skill(tmp_path, text, description):
+    directory = tmp_path / "deploy"
+    directory.mkdir()
+    (directory / "SKILL.md").write_text(text, encoding="utf-8")
+    registry = Registry("skills", "1")
+    registry.extension(Skills.from_directory(tmp_path))
+    async with connect(registry, adapter="2026-07-28") as client:
+        (entry,) = (await client.request_method("skills/list"))["skills"]
+        assert entry["frontmatter"] == {"name": "deploy", "description": description}
+        document = await client.read_resource(entry["uri"])
+        assert document.contents[0].text == text

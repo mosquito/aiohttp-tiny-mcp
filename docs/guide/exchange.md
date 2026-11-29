@@ -85,6 +85,7 @@ assert result.content[0].text == "processed 3 steps"
 | Read saved state after a question | `ex.state` | State explicitly supplied through `NeedInput`, not a copy of local variables |
 | Access the transport request | `ex.request` | An aiohttp request over HTTP; stdio supplies a request-like object |
 | Observe cancellation | `ex.cancelled`, `await ex.wait_cancelled()` | Useful for long-running work |
+| Return a task for long work | `await ex.create_task(coroutine)` / `await ex.create_task_handle()` | The tool returns the handle; see [Tasks](tasks.md) |
 
 You do not need an exchange to return a result or raise an ordinary handler
 exception. Those are handled by the dispatcher.

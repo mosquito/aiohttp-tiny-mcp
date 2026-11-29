@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -33,6 +33,7 @@ from aiohttp_tiny_mcp.protocol.models import (
     CompletionMessage,
     CompletionRequest,
     CompletionResult,
+    TaskHandle,
     serialized,
 )
 from aiohttp_tiny_mcp.storage.hub import ASK, Hub, topic
@@ -99,6 +100,10 @@ class Exchange:
         self.stack = AsyncExitStack()
         self.resolved: dict[type, Any] = {}
         self.cancelled = asyncio.Event()
+        #: True while a tool that declares a task as its return value runs.
+        self.task_call = False
+        #: The ids of the tasks that the handler created in the current run.
+        self.run_tasks: list[str] = []
 
     @asynccontextmanager
     async def scope(self):
@@ -226,6 +231,7 @@ class Exchange:
         own shape instead of an elicitation answer. Where this revision cannot push the
         request, `NeedInput` hands it to the dispatcher, which resolves it by restart.
         """
+        self.refuse_input_after_task()
         if self.answered(key):
             return self.call.answers.get(key) or {}
         needed = NEEDED_CAPABILITY.get(str(request.get("method")))
@@ -267,6 +273,7 @@ class Exchange:
         For clients that cannot be asked, `default` accepts an elicit_accept/decline/cancel
         result. Without a default, the call fails.
         """
+        self.refuse_input_after_task()
         if self.answered(key):
             return Answer(
                 action=self.call.actions.get(key, AnswerAction.ACCEPT),
@@ -277,6 +284,53 @@ class Exchange:
         if default is not None and not self.can_ask:
             return answer_of(default)
         raise NeedInput({key: request})
+
+    def refuse_input_after_task(self) -> None:
+        """Refuse a request for input after the handler created a task.
+
+        A request for input can start the handler again, and the second run
+        would create the task again.
+        """
+        if self.run_tasks:
+            raise RuntimeError("a handler must ask for input before it creates a task, not after")
+
+    async def create_task_handle(self) -> TaskHandle[Any]:
+        """Create a task for this call and return its handle.
+
+        Return the handle from the tool. The work can run in any process: call
+        `registry.tasks.set_result(handle.task_id, result)` when it is complete.
+        The tool must declare `TaskHandle[...]` as its return annotation.
+        """
+        if not self.task_call:
+            raise RuntimeError(
+                "a tool that creates a task must declare TaskHandle[...] as its return annotation"
+            )
+        owner = self.principal.identity if self.principal is not None else None
+        record = await self.registry.tasks.open(owner)
+        self.run_tasks.append(record.id)
+        return record.handle()
+
+    async def create_task(self, work: Coroutine[Any, Any, Any]) -> TaskHandle[Any]:
+        """Create a task, run `work` in this process, and return the handle.
+
+        The value that `work` returns becomes the result of the tool. The
+        dependencies of the call are released when the handler returns, thus
+        `work` must open its own.
+        """
+        try:
+            handle = await self.create_task_handle()
+        except BaseException:
+            work.close()
+            raise
+        self.registry.tasks.launch(handle.task_id, work)
+        return handle
+
+    async def drop_tasks(self, keep: str | None = None) -> None:
+        """Cancel the tasks of the current run, except the one that the tool returned."""
+        dropped, self.run_tasks = self.run_tasks, []
+        for task_id in dropped:
+            if task_id != keep:
+                await self.registry.tasks.drop(task_id, "The call did not return this task.")
 
     async def push_ask(self, key: str, request: InputRequest) -> Answer:
         """Send a question on the active stream and wait for the answer."""

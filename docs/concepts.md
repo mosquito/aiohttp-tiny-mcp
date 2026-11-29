@@ -34,7 +34,7 @@ The server's public surface consists of a registry and its handlers:
 | Tool function, model, and docstring | Name, description, input schema, and result |
 | Resource URI and handler | A readable URI or URI template |
 | Prompt function and model | A named prompt and its arguments |
-| `registry.extension(extension)` | Extension capabilities and methods, with resources for older clients |
+| `registry.extension(extension)` | Extension capabilities and methods, with its resources and its tools |
 
 `Exchange`, database clients, the store, and the hub are server-side objects.
 They are never tool arguments and are not visible in a tool listing.

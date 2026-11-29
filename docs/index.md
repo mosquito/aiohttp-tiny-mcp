@@ -51,6 +51,7 @@ guide/caching
 guide/extensions
 guide/extension-compatibility
 guide/dynamic-skills
+guide/tasks
 guide/prompts
 guide/completion
 guide/exchange

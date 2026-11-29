@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-endpoint="{{ENDPOINT}}" data-endpoints="{{ENDPOINTS}}" data-console="{{BASE}}" data-oauth-client-id="{{OAUTH_CLIENT_ID}}" data-resource-tools="{{RESOURCE_TOOLS}}">
+<html lang="en" data-endpoint="{{ENDPOINT}}" data-endpoints="{{ENDPOINTS}}" data-endpoint-options="{{ENDPOINT_OPTIONS}}" data-console="{{BASE}}" data-oauth-client-id="{{OAUTH_CLIENT_ID}}" data-resource-tools="{{RESOURCE_TOOLS}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -184,17 +184,36 @@
         <input id="agent-name" type="text" spellcheck="false" maxlength="64" required>
       </label>
     </div>
+    <div class="agent-options agent-forms">
+      <label id="agent-resources-field" class="auth-field">Resources
+        <select id="agent-resources" title="How the agent gets resources">
+          <option value="native">native</option>
+          <option value="tool">as tools</option>
+          <option value="tool,native">as tools + native</option>
+        </select>
+      </label>
+      <label id="agent-prompts-field" class="auth-field">Prompts
+        <select id="agent-prompts" title="How the agent gets prompts">
+          <option value="native">native</option>
+          <option value="resource">as resources</option>
+          <option value="tool">as tools</option>
+          <option value="resource,native">as resources + native</option>
+          <option value="tool,native">as tools + native</option>
+        </select>
+      </label>
+      <label class="auth-field">Extensions
+        <select id="agent-extensions" title="The form of the extensions on 2026-07-28">
+          <option value="">by client</option>
+          <option value="native">native</option>
+          <option value="core">core</option>
+        </select>
+      </label>
+    </div>
     <div class="agent-connection-options">
       <label id="agent-headers-field" class="toggle" hidden>
         <input id="agent-headers" type="checkbox" checked>
         <span>Use saved auth</span>
       </label>
-      <div id="agent-resources" class="agent-resources" role="group" aria-labelledby="agent-resources-label">
-        <span id="agent-resources-label">Resources:</span>
-        <label class="toggle"><input id="agent-resources-tool" type="checkbox">as tools</label>
-        <label class="toggle"><input id="agent-resources-native" type="checkbox" checked>native</label>
-        <label class="toggle"><input id="agent-prompt-resources" type="checkbox">include prompts</label>
-      </div>
     </div>
     <p id="agent-target" class="agent-target"></p>
     <p id="agent-instructions"></p>

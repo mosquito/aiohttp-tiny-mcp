@@ -1,22 +1,16 @@
-"""Reusable extension declarations for MCP 2026-07-28 and later."""
+"""Reusable extension declarations: methods, resources and tools."""
 
 from __future__ import annotations
 
 import dataclasses
-import json
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
-from urllib.parse import unquote
 
-from pydantic import BaseModel
-
-from aiohttp_tiny_mcp.protocol.core import Failure, FailureKind, Rejected
 from aiohttp_tiny_mcp.protocol.models import ResultModel
-from aiohttp_tiny_mcp.protocol.schema import json_schema
-from aiohttp_tiny_mcp.server.specs import Bound, ResourceSpec
+from aiohttp_tiny_mcp.server.specs import Bound, ResourceSpec, ToolSpec
 
 RESERVED_NOTIFICATIONS = frozenset(
     {
@@ -54,11 +48,18 @@ def check_notification(name: str, field: str | None) -> None:
 @dataclass(frozen=True)
 class ExtensionSpec:
     capabilities: Mapping[str, Any]
-    min_revision: str
+    #: The first revision that gets the extension, or None for each revision.
+    min_revision: str | None
     methods: Mapping[str, Bound]
     #: Broadcast method to the params field that carries its topic, or None for one
     #: every listener of the method gets.
     notifications: Mapping[str, str | None] = dataclasses.field(default_factory=dict)
+    #: The tools for a client that cannot use the methods, by tool name.
+    tools: Mapping[str, ToolSpec] = dataclasses.field(default_factory=dict)
+
+    def serves(self, version: str) -> bool:
+        """Tell if a client of this revision gets the extension."""
+        return self.min_revision is None or self.min_revision <= version
 
 
 class ExtensionResult(ResultModel):
@@ -67,51 +68,17 @@ class ExtensionResult(ResultModel):
     result_type: str | None = None  # ty: ignore[incompatible-attribute-override]
 
 
-class Nothing(BaseModel):
-    pass
-
-
-class LegacyParams(BaseModel):
-    params: str = "{}"
-
-
-def map_resource_uris(value: Any, resources: list[ResourceSpec], *, legacy: bool) -> Any:
-    """Translate URI fields without changing opaque cursors or file contents."""
-    if isinstance(value, list):
-        return [map_resource_uris(item, resources, legacy=legacy) for item in value]
-    if not isinstance(value, dict):
-        return value
-    result = {}
-    for key, item in value.items():
-        if key == "uri" and isinstance(item, str):
-            for spec in resources:
-                assert spec.legacy_uri is not None
-                if spec.definition is not None:
-                    canonical = spec.definition.uri
-                else:
-                    assert spec.template is not None
-                    canonical = spec.template.uri_template
-                source, target = (
-                    (canonical, spec.legacy_uri) if legacy else (spec.legacy_uri, canonical)
-                )
-                pattern = spec.pattern if legacy else spec.legacy_pattern
-                if item == source:
-                    item = target
-                    break
-                if pattern is not None and (match := pattern.fullmatch(item)):
-                    item = ResourceSpec.VAR.sub(lambda m: match[m[2]], target)
-                    break
-            result[key] = item
-        else:
-            result[key] = map_resource_uris(item, resources, legacy=legacy)
-    return result
-
-
 class Extension:
-    """Bundle methods, capability settings, and resources for registration.
+    """Bundle methods, capability settings, resources, and tools for registration.
 
     Configure the extension before passing it to ``registry.extension()``.
     Each registry takes a snapshot of the declarations.
+
+    A method is callable by its name on each revision. A resource is an
+    ordinary resource for each client. A tool is for a client that cannot call
+    the methods: a revision without native extensions always shows it, and a
+    revision with native extensions shows it when the client did not declare
+    the extension.
     """
 
     def __init__(
@@ -119,7 +86,7 @@ class Extension:
         name: str,
         *,
         capabilities: Mapping[str, Any] | None = None,
-        min_revision: str = "2026-07-28",
+        min_revision: str | None = None,
         notifications: Iterable[str] | Mapping[str, str | None] = (),
     ) -> None:
         if (
@@ -129,13 +96,12 @@ class Extension:
             or any(char.isspace() or char in "?#%:\\" for char in name)
         ):
             raise ValueError("extension name must be a namespaced identifier")
-        if min_revision < "2026-07-28":
-            raise ValueError("extensions require MCP 2026-07-28 or later")
         self.name = name
         self.capabilities = deepcopy(dict(capabilities or {}))
         self.min_revision = min_revision
         self.methods: dict[str, Bound] = {}
         self.resources: dict[str, ResourceSpec] = {}
+        self.tools: dict[str, ToolSpec] = {}
         #: Methods `Registry.broadcast` may send, each with the params field that
         #: carries its topic. None makes it a broadcast every listener of the method
         #: gets; a field makes it a multicast a listener filters by topic.
@@ -154,18 +120,15 @@ class Extension:
 
         Return a result mapping or a ``ResultModel`` subclass. Additional
         parameters use the registry's dependency providers, including Exchange.
-        Older revisions invoke the same handler through a namespaced resource.
-        Parameters use a percent-encoded JSON query value. Reading a method
-        resource can change state, depending on the handler.
+        A client of each revision can call the method by its name.
         """
-        if not name or name.startswith("rpc.") or any(char.isspace() for char in name):
-            raise ValueError(f"invalid extension method: {name!r}")
         if (
-            any(part in ("", ".", "..") for part in name.split("/"))
-            or any(char in "?#%:{}\\" for char in name)
-            or name == "manifest.json"
+            not name
+            or name.startswith("rpc.")
+            or any(char.isspace() for char in name)
+            or any(part in ("", ".", "..") for part in name.split("/"))
         ):
-            raise ValueError(f"invalid legacy method path: {name!r}")
+            raise ValueError(f"invalid extension method: {name!r}")
 
         def register(fn: Callable[..., Awaitable[Any]]):
             if name in self.methods:
@@ -175,151 +138,42 @@ class Extension:
 
         return register(fn) if fn is not None else register
 
-    def resource(
-        self,
-        uri: str,
-        fn: Callable[..., Awaitable[Any]] | None = None,
-        *,
-        legacy_path: str | None = None,
-        **kw: Any,
-    ):
-        """Bundle a resource with a legacy ``mcp-extensions://{name}/...`` URI.
+    def resource(self, uri: str, fn: Callable[..., Awaitable[Any]] | None = None, **kw: Any):
+        """Bundle a resource. It takes the arguments of ``registry.resource``.
 
-        By default, the legacy path is the URI after its scheme. Set
-        ``legacy_path`` to choose a different relative path within the extension.
+        Each client gets the resource with this address.
         """
-        path = legacy_path if legacy_path is not None else uri.split("://", 1)[-1]
-        if not path or any(part in ("", ".", "..") for part in path.split("/")):
-            raise ValueError("legacy_path must be a relative resource path")
-        if path == "manifest.json":
-            raise ValueError("manifest.json is reserved for the extension manifest")
 
         def register(fn: Callable[..., Awaitable[Any]]):
             if uri in self.resources:
                 raise ValueError(f"duplicate extension resource: {uri}")
-            spec = ResourceSpec.build(uri, fn, **kw)
-            spec.legacy_uri = f"mcp-extensions://{self.name}/{path}"
-            alias = ResourceSpec.build(spec.legacy_uri, fn)
-            if set(ResourceSpec.VAR.findall(uri)) != set(ResourceSpec.VAR.findall(path)):
-                raise ValueError("legacy_path must use the same template variables and operators")
-            spec.legacy_pattern = alias.pattern
-            self.resources[uri] = spec
+            self.resources[uri] = ResourceSpec.build(uri, fn, **kw)
             return fn
 
         return register(fn) if fn is not None else register
 
-    def method_resources(self) -> tuple[dict[str, ResourceSpec], dict[str, Any]]:
-        """Build legacy resource routes around every registered method."""
-        from aiohttp_tiny_mcp.server.exchange import Exchange
+    def tool(self, fn: Callable[..., Awaitable[Any]] | None = None, **kw: Any):
+        """Bundle a tool for a client that cannot call the methods.
 
-        resources = [spec.model_copy(deep=True) for spec in self.resources.values()]
-        routes: dict[str, ResourceSpec] = {}
-        entries = {}
+        It takes the arguments of ``registry.tool``. The registry reserves the
+        name of the tool when it installs the extension.
+        """
 
-        def reader(bound: Bound):
-            async def read(args: LegacyParams, ex) -> dict:
-                try:
-                    params = json.loads(unquote(args.params))
-                except (ValueError, UnicodeError) as error:
-                    raise Rejected(
-                        Failure(FailureKind.INVALID_PARAMS, "Invalid JSON params")
-                    ) from error
-                if not isinstance(params, dict):
-                    raise Rejected(Failure(FailureKind.INVALID_PARAMS, "params must be an object"))
-                params = map_resource_uris(params, resources, legacy=False)
-                value = await bound.call(params, ex)
-                if isinstance(value, BaseModel):
-                    value = value.model_dump(mode="json", by_alias=True, exclude_none=True)
-                if not isinstance(value, Mapping):
-                    raise TypeError("extension handler must return a result object")
-                return map_resource_uris(dict(value), resources, legacy=True)
+        def register(fn: Callable[..., Awaitable[Any]]):
+            spec = ToolSpec.build(fn, **kw)
+            if spec.name in self.tools:
+                raise ValueError(f"duplicate extension tool: {spec.name}")
+            self.tools[spec.name] = spec
+            return fn
 
-            read.__annotations__["ex"] = Exchange
-            return read
+        return register(fn) if fn is not None else register
 
-        for name in sorted(self.methods):
-            bound = self.methods[name].model_copy(deep=True)
-            uri = f"mcp-extensions://{self.name}/{name}"
-            schema = json_schema(bound.args_model)
-            entry = {
-                "uriTemplate": uri + "?params={params}",
-                "inputSchema": schema,
-                "description": (bound.fn.__doc__ or "").strip(),
-            }
-            if isinstance(bound.returns, type) and issubclass(bound.returns, BaseModel):
-                entry["outputSchema"] = json_schema(bound.returns)
-            if not schema.get("required"):
-                entry["uri"] = uri
-            handler = reader(bound)
-            for address in [entry["uriTemplate"], *([uri] if "uri" in entry else [])]:
-                spec = ResourceSpec.build(
-                    address,
-                    handler,
-                    name=name,
-                    mime_type="application/json",
-                    description=(
-                        f"Invoke {name}; this can change state. "
-                        "params is a percent-encoded JSON object. "
-                        + (bound.fn.__doc__ or "").strip()
-                    ),
-                )
-                spec.legacy_only = True
-                routes[address] = spec
-            entries[name] = entry
-        return routes, entries
+    def attach(self, registry: Any) -> None:
+        """Connect the state of the extension to the registry that installs it.
 
-    def manifest_resource(
-        self, routes: dict[str, ResourceSpec] | None = None, methods: dict[str, Any] | None = None
-    ) -> ResourceSpec:
-        """Describe the extension to clients that only support resources."""
-        manifest = {
-            "name": self.name,
-            "instructions": (
-                "Use resources/read to invoke a method URI. For arguments, substitute "
-                "percent-encoded JSON for {params} in its uriTemplate. Each read invokes "
-                "the handler and can change state. Results are JSON resource contents; "
-                "failures are JSON-RPC errors. Follow returned resource URIs to read files."
-            ),
-            "capabilities": self.capabilities,
-            "methods": sorted(self.methods),
-            "notifications": {
-                name: self.notifications[name] for name in sorted(self.notifications)
-            },
-            "resources": sorted(
-                [
-                    spec.legacy_uri
-                    for spec in self.resources.values()
-                    if spec.legacy_uri is not None and spec.definition is not None
-                ]
-                + [uri for uri, spec in (routes or {}).items() if spec.definition is not None]
-            ),
-        }
-        templates = sorted(
-            [
-                spec.legacy_uri
-                for spec in self.resources.values()
-                if spec.template is not None and spec.legacy_uri is not None
-            ]
-            + [uri for uri, spec in (routes or {}).items() if spec.template is not None]
-        )
-        if templates:
-            manifest["resourceTemplates"] = templates
-        if methods:
-            manifest["methodResources"] = methods
-        content = json.dumps(manifest, ensure_ascii=False)
-
-        async def read(args: Nothing) -> str:
-            return content
-
-        spec = ResourceSpec.build(
-            f"mcp-extensions://{self.name}/manifest.json",
-            read,
-            name=f"{self.name} manifest",
-            mime_type="application/json",
-            description="Compatibility resource routes, parameter schemas, and file URIs.",
-        )
-        spec.legacy_only = True
-        return spec
+        The registry calls this after its checks and before it stores the
+        extension. The base extension has no state.
+        """
 
     def snapshot(self) -> ExtensionSpec:
         return ExtensionSpec(
@@ -329,4 +183,7 @@ class Extension:
                 {name: bound.model_copy(deep=True) for name, bound in self.methods.items()}
             ),
             notifications=MappingProxyType(dict(self.notifications)),
+            tools=MappingProxyType(
+                {name: spec.model_copy(deep=True) for name, spec in self.tools.items()}
+            ),
         )

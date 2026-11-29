@@ -112,11 +112,11 @@ def test_skill_text_and_binary_verification_reject_changed_content():
     """)
 
 
-def test_legacy_resources_keep_their_names_without_extension_discovery():
+def test_older_revisions_show_resources_without_extension_discovery():
     run("""
-    const prefix = "mcp-extensions://example.org/catalog/";
-    const uri = prefix + "catalog/list";
-    const manifest = {uri: prefix + "manifest.json"};
+    const prefix = "catalog://example.org/";
+    const uri = prefix + "entries";
+    const manifest = {uri: prefix + "index.json"};
     for (const version of Object.keys(REVISIONS).filter(v => v !== "2026-07-28")) {
       const client = new Client("http://localhost/mcp", version, {});
       client.serverCapabilities = {resources: {}};
@@ -125,7 +125,7 @@ def test_legacy_resources_keep_their_names_without_extension_discovery():
         sent.push(method);
         if (method === "resources/list") return {resources: [manifest, {uri}]};
         if (method === "resources/templates/list") return {
-          resourceTemplates: [{uriTemplate: uri + "?params={params}"}],
+          resourceTemplates: [{uriTemplate: uri + "?query={query}"}],
         };
         assert.equal(method, "resources/read");
         assert.equal(params.uri, uri);

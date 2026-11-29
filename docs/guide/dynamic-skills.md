@@ -127,37 +127,32 @@ or dictionaries that include `ttlMs` and `cacheScope`.
 
 ## Older clients
 
-The same callback is available at
-`mcp-extensions://io.modelcontextprotocol/skills/deploy/SKILL.md` on older
-revisions. Find it through `resources/list` or the extension's `manifest.json`.
-Continue the example to verify that the legacy resource also reads current data:
+The same callback serves `skill://deploy/SKILL.md` on older revisions. Find the
+address through `resources/list`. Continue the example to verify that an older
+client also reads current data:
 
 <!-- name: async test_dynamic_skills -->
 ```python
-legacy_uri = "mcp-extensions://io.modelcontextprotocol/skills/deploy/SKILL.md"
-
 async with connect(registry, adapter="2025-11-25") as client:
-    assert legacy_uri in {resource.uri for resource in await client.list_resources()}
+    assert URI in {resource.uri for resource in await client.list_resources()}
     source.text = "Check the green release with the health tool."
-    document = await client.read_resource(legacy_uri)
+    document = await client.read_resource(URI)
     assert "health tool" in document.contents[0].text
 ```
 
 See [List skills on older MCP revisions](extensions.md#list-skills-on-older-mcp-revisions)
-for pagination and manifest examples. Older clients receive ordinary resources;
-read `mcp-extensions://io.modelcontextprotocol/skills/skills/list` to receive the
-current entries, including `resources: "dynamic"`. This read runs the same handler
-as native `skills/list`. In the viewer, select that URI under **Resources**
-and click **Read**. Older revisions do not have native extension views.
+for a pagination example. A client that is written as code can call
+`skills/list` by name on an older revision too, and it receives the current
+entries, including `resources: "dynamic"`. In the viewer, an older revision
+shows the skill files under **Resources**; it has no native extension views.
 
 With `resources=tool`, all supported revisions can list and read registered
 `SKILL.md` addresses through the [resource tools](resources.md#access-through-tools).
 This covers snapshot files and files at fixed addresses whose contents change.
 For a live catalogue backed by a URI template, the tools list the template.
-On `2026-07-28`, call `skills/list` to discover the concrete skill addresses.
-A client that has only the tools can add `extensions=core` to the endpoint URL.
-The tools then list the `skills/list` resource, and a read of it returns the
-skill addresses.
+The concrete skill addresses then come from `skills/list`. To give them to a
+client that has only tools, register a fixed resource that returns the listing,
+as `Skills.from_directory()` does with `skills://list`.
 
 ## Changing the catalog
 
@@ -167,15 +162,11 @@ requires additional routing and discovery work:
 - Custom `skills/list` and `skills/get` handlers can query a live catalog.
 - `Extension.resource()` accepts fixed URIs and templates such as
   `skill://{name}/SKILL.md`. Register templates to route files from a live catalog.
-- `Registry.resource()` supports templates, but resources registered there do
-  not acquire an extension's legacy prefix automatically. Their templates are
-  listed through `resources/templates/list`; concrete instances are not enumerated.
-- The legacy extension manifest captures route declarations at installation.
-  Its `methodResources` points to live handlers; it does not snapshot
-  their catalogue results.
+- Templates are listed through `resources/templates/list`; concrete instances
+  are not enumerated.
 
 There is no built-in async Skills provider with `list`, `get`, and `read` yet.
 For an unbounded live catalog, register list/get handlers with
-`extension.method()` and file templates with `extension.resource()`. The method
-resources are generated automatically. For a finite catalog, register file URIs at
+`extension.method()` and file templates with `extension.resource()`. For a
+finite catalog, register file URIs at
 startup and let their handlers return current content.

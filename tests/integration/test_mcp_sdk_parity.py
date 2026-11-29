@@ -46,7 +46,7 @@ SERVED_URIS = (
     "files://{+path}",
     "chat://channels/{channel}/messages/{after}",
     "skill://{name}/SKILL.md",
-    "mcp-extensions://example/echo?params={params}",
+    "search://example/find?query={query}",
     "file://Stra\u00dfe/{name}",
     "x://{a}-{b}",
 )

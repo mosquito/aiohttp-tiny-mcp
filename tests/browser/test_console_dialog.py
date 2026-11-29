@@ -196,3 +196,42 @@ async def test_console_starts_disconnected_and_restores_last_endpoint(
     await page.locator("#connect").click()
     await expect(page.locator("#connect")).to_have_text("Disconnect")
     assert any(request.method == "POST" for request in requests)
+
+
+async def test_an_undeclared_endpoint_shows_the_built_in_options(
+    context: BrowserContext, resource_server: BaseTestServer
+) -> None:
+    page = await open_console(context, resource_server, "/mcp?keep=1")
+    await page.locator("#authenticate").click()
+    await expect(page.locator("#authentication")).to_be_visible()
+    names = await page.locator("#endpoint-parameters [data-name]").evaluate_all(
+        "fields => fields.map(field => field.dataset.name)"
+    )
+    assert names == ["resources", "prompts", "extensions"]
+    await expect(page.locator("#endpoint-parameters .null-toggle")).to_have_count(0)
+    await expect(page.locator('#endpoint-parameters [data-name="extensions"]')).to_have_value("")
+
+    await page.locator('#endpoint-parameters [data-name="extensions"]').select_option(label="core")
+    await page.locator('#endpoint-parameters [data-name="resources"]').select_option(label="tool")
+    await expect(page.locator("#auth-endpoint")).to_have_text(
+        "/mcp?keep=1&resources=tool&extensions=core"
+    )
+    await page.locator("#auth-method").select_option("none")
+    await page.locator("#authentication button[type=submit]").click()
+    await expect(page.locator("#connect")).to_have_text("Disconnect")
+    await expect(page.locator("#endpoint")).to_have_value(
+        "/mcp?keep=1&resources=tool&extensions=core"
+    )
+
+    # The dialog reads the options back from the URL.
+    await page.locator("#authenticate").click()
+    await expect(page.locator('#endpoint-parameters [data-name="extensions"]')).to_have_value(
+        '"core"'
+    )
+    await expect(page.locator('#endpoint-parameters [data-name="resources"]')).to_have_value(
+        '"tool"'
+    )
+    tags = await page.locator("#endpoint-parameters [data-name]").evaluate_all(
+        "fields => fields.map(field => field.tagName)"
+    )
+    assert tags == ["SELECT", "SELECT", "SELECT"]

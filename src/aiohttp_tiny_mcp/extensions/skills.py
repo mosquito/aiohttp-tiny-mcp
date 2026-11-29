@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import mimetypes
@@ -14,10 +15,22 @@ from urllib.parse import quote
 from pydantic import BaseModel
 
 from aiohttp_tiny_mcp.extensions import Extension
+from aiohttp_tiny_mcp.icons import Icons
 from aiohttp_tiny_mcp.protocol.core import Failure, FailureKind, Rejected
-from aiohttp_tiny_mcp.protocol.models import CacheableResult, ListParams, Model, ReadResourceParams
+from aiohttp_tiny_mcp.protocol.models import (
+    BlobResourceContents,
+    CacheableResult,
+    ListParams,
+    Model,
+    ReadResourceParams,
+    TextResourceContents,
+)
 
 SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
+#: The address of the resource that lists all skills of the server.
+SKILLS_LIST = "skills://list"
+#: The MIME type of the root of a skill.
+DIRECTORY = "inode/directory"
 MAX_RESOURCES = 512
 MAX_BYTES = 16 * 1024 * 1024
 
@@ -47,14 +60,48 @@ class Nothing(BaseModel):
     pass
 
 
-def file_handler(content: bytes) -> Callable[..., Awaitable[str | bytes]]:
-    try:
-        value: str | bytes = content.decode("utf-8")
-    except UnicodeDecodeError:
-        value = content
+class FilePath(BaseModel):
+    path: str
 
-    async def read(args: Nothing) -> str | bytes:
-        return value
+
+def file_type(path: str) -> str:
+    """Give the MIME type of a skill file from its name."""
+    if path.lower().endswith(".md"):
+        # Not each Python release has this type in its table.
+        return "text/markdown"
+    return mimetypes.guess_type(path)[0] or "application/octet-stream"
+
+
+def file_contents(
+    uri: str, content: bytes, mime_type: str
+) -> TextResourceContents | BlobResourceContents:
+    """Give one file as text, or as a blob when it is not UTF-8."""
+    try:
+        return TextResourceContents(uri=uri, text=content.decode("utf-8"), mime_type=mime_type)
+    except UnicodeDecodeError:
+        return BlobResourceContents(
+            uri=uri, blob=base64.b64encode(content).decode(), mime_type=mime_type
+        )
+
+
+def json_handler(uri: str, value: Any) -> Callable[..., Awaitable[TextResourceContents]]:
+    text = json.dumps(value, ensure_ascii=False)
+
+    async def read(args: Nothing) -> TextResourceContents:
+        return TextResourceContents(uri=uri, text=text, mime_type="application/json")
+
+    return read
+
+
+def files_handler(
+    root: str, files: dict[str, bytes]
+) -> Callable[..., Awaitable[TextResourceContents | BlobResourceContents]]:
+    async def read(args: FilePath) -> TextResourceContents | BlobResourceContents:
+        content = files.get(args.path)
+        uri = f"{root}/{quote(args.path, safe='/')}"
+        if content is None:
+            raise Rejected(Failure(FailureKind.RESOURCE_NOT_FOUND, f"resource not found: {uri}"))
+        return file_contents(uri, content, file_type(args.path))
 
     return read
 
@@ -65,17 +112,22 @@ def frontmatter(content: bytes, directory_name: str) -> dict[str, Any]:
     except ImportError:
         raise ImportError("install aiohttp-tiny-mcp[skills] to load skill directories") from None
 
-    lines = content.decode("utf-8").splitlines()
-    if not lines or lines[0] != "---":
-        raise ValueError("SKILL.md must start with YAML frontmatter")
+    # The frontmatter is the first document of a YAML stream. The loader stops
+    # at the second `---`, thus it does not read the Markdown text.
+    loader = yaml.SafeLoader(content.decode("utf-8"))
     try:
-        end = lines.index("---", 1)
-    except ValueError:
-        raise ValueError("SKILL.md frontmatter has no closing delimiter") from None
-    try:
-        value = yaml.safe_load("\n".join(lines[1:end]))
+        loader.get_event()
+        opening = loader.peek_event()
+        if not (isinstance(opening, yaml.DocumentStartEvent) and opening.explicit):
+            raise ValueError("SKILL.md must start with YAML frontmatter")
+        value = loader.get_data()
+        closing = loader.peek_event()
+        if not (isinstance(closing, yaml.DocumentStartEvent) and closing.explicit):
+            raise ValueError("SKILL.md frontmatter has no closing delimiter")
     except yaml.YAMLError as error:
         raise ValueError(f"invalid SKILL.md frontmatter: {error}") from error
+    finally:
+        loader.dispose()
     if not isinstance(value, dict):
         raise ValueError("SKILL.md frontmatter must be an object")
     # JSON round-tripping rejects YAML-only values and cyclic aliases. Comparing
@@ -213,11 +265,41 @@ class Skills(Extension):
                 raise Rejected(Failure(FailureKind.INVALID_PARAMS, f"unknown skill: {args.uri}"))
             return GetSkillResult(skill=entry)
 
-        for path, content in sorted(contents.items()):
+        catalogue = []
+        for definition in definitions:
+            directory = definition.parent
+            root_uri = uri(directory)
+            entry = entries[uri(definition)]
+            members = {
+                path.relative_to(directory).as_posix(): content
+                for path, content in contents.items()
+                if directory in path.parents
+            }
             extension.resource(
-                uri(path),
-                file_handler(content),
-                name=path.relative_to(base).as_posix(),
-                mime_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+                root_uri,
+                json_handler(root_uri, entry.wire()),
+                name=str(entry.frontmatter["name"]),
+                description=str(entry.frontmatter["description"]),
+                mime_type=DIRECTORY,
+                icons=[Icons.FOLDER],
             )
+            extension.resource(
+                root_uri + "/{+path}",
+                files_handler(root_uri, members),
+                name=f"{entry.frontmatter['name']} files",
+                description=f"One file of the skill {entry.frontmatter['name']}.",
+                icons=[Icons.FILE_LINES],
+            )
+            catalogue.append({"uri": entry.uri, "root": root_uri, "frontmatter": entry.frontmatter})
+        extension.resource(
+            SKILLS_LIST,
+            json_handler(SKILLS_LIST, {"skills": catalogue}),
+            name="skills",
+            description=(
+                "The skills of this server: the name, the description and the addresses "
+                "of each skill. Read the address in `root` for the files of a skill."
+            ),
+            mime_type="application/json",
+            icons=[Icons.LAYER_GROUP],
+        )
         return extension

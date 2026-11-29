@@ -112,9 +112,13 @@ but stdio emits individual response lines rather than one response array.
 Use individual requests over stdio. Streamable HTTP supports batch envelopes
 for that revision.
 
-**Built-in Tasks and MCP Apps implementations.** The generic extension API and
+**A built-in MCP Apps implementation.** The generic extension API and the
 Skills loader are available; see [Extensions and skills](../guide/extensions.md).
-That API does not implement Tasks lifecycle rules or MCP Apps rendering.
+That API does not implement MCP Apps rendering.
+
+**Parts of the Tasks extension.** [Tasks](../guide/tasks.md) have creation,
+polling and cancellation. Input for a task in progress (`tasks/update`), task
+notifications, and the experimental Tasks of `2025-11-25` are not implemented.
 
 **Inbound progress notifications.** The server emits `notifications/progress`
 and never consumes one. A client reports progress only against a request that
@@ -127,15 +131,14 @@ is `notifications/cancelled`, which stdio handles before adapter dispatch.
 ## Extension coverage
 
 `tests/extensions/test_extensions.py` checks method dispatch over HTTP and stdio,
-dependency cleanup, metadata checks, registration conflicts, and resource
-fallback on all four older revisions. `tests/extensions/test_skills.py` checks file bytes
-against manifests, nested skills, pagination, startup validation, and snapshots.
+dependency cleanup, metadata checks, and registration conflicts.
+`tests/extensions/test_skills.py` checks file bytes against manifests, nested
+skills, pagination, startup validation, and snapshots.
 
 The optional directory-reading feature of Skills is not implemented or
 advertised. Skills use `skills/list`, `skills/get`, and `resources/read`.
 
-`tests/extensions/test_extension_wire.py` checks the legacy wire boundary on every older
-revision over stdio and HTTP. It verifies ordinary resource response shapes,
-rejection of native extension requests, and no extension capability declaration.
-Extension-specific result fields remain JSON text inside resource contents.
-See [Extension compatibility](../guide/extension-compatibility.md).
+`tests/extensions/test_extension_forms.py` checks, on every revision, that a
+method is callable by its name, that a resource keeps its declared address, and
+that the tools of an extension follow the visibility rule.
+See [Extensions for each client](../guide/extension-compatibility.md).

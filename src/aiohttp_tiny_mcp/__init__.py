@@ -55,6 +55,8 @@ from .protocol.models import (
     MethodFilter,
     PromptMessage,
     ResourceLink,
+    TaskHandle,
+    TaskStatus,
     TextContent,
     TextResourceContents,
 )
@@ -136,6 +138,8 @@ __all__ = [
     "StaticBasicAuth",
     "StaticVerifier",
     "TokenVerifier",
+    "TaskHandle",
+    "TaskStatus",
     "TextContent",
     "TextResourceContents",
     "TransportError",

@@ -587,6 +587,14 @@ dialog.agent-setup .auth-field { margin: 10px 0; }
 #agent-error:empty, #agent-copy-status:empty { display: none; }
 #agent-docs { margin-right: auto; }
 .agent-options { display: grid; grid-template-columns: minmax(0, 1.5fr) repeat(2, minmax(0, 1fr)); gap: 12px; }
+/* A compact row: small selectors, each as wide as its content. */
+.agent-forms { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 2px 0 8px; }
+.agent-forms [hidden] { display: none; }
+dialog.agent-setup .agent-forms .auth-field {
+  flex-direction: row; align-items: center; gap: 6px; margin: 0;
+  color: var(--ink-soft); font-size: 12px;
+}
+.agent-forms .auth-field > select { width: auto; height: auto; padding: 2px 6px; font-size: 12px; }
 #agent-headers-field[hidden] { display: none; }
 .agent-connection-options { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin: 2px 0 10px; }
 .agent-resources { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-left: auto; }

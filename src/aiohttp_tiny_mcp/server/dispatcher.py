@@ -23,6 +23,7 @@ from aiohttp_tiny_mcp.protocol.core import (
     Outcome,
     Rejected,
     Value,
+    failure_text,
 )
 from aiohttp_tiny_mcp.protocol.models import (
     CallToolResult,
@@ -44,6 +45,7 @@ from aiohttp_tiny_mcp.protocol.models import (
     ResultModel,
     SetLevelParams,
     SubscribeParams,
+    TaskHandle,
     TextContent,
     TextResourceContents,
     ToolDef,
@@ -52,21 +54,24 @@ from aiohttp_tiny_mcp.protocol.models import (
 
 from .caching import Cache
 from .exchange import Exchange, waiting_for
+from .extension_tools import extension_tools, native_extensions, tools_depend_on_the_client
 from .middleware import chain
 from .registry import Registry
 from .request_state import RequestStates, protect_request_state, restore_request_state
 from .resource_auth import resource_refusal, visible_resource
 from .resource_tools import (
     PROMPT_SCHEME,
-    extensions_as_core,
     prompt_address,
     prompt_addresses,
+    prompt_modes,
+    prompt_resources,
     prompts_as_resources,
-    resource_capabilities,
+    request_capabilities,
     resource_modes,
 )
 from .specs import ToolSpec
 from .subscriptions import listen, subscribe, unsubscribe
+from .task_tools import handle_result, task_forms
 
 
 def prompt_result(value: Any) -> GetPromptResult:
@@ -132,7 +137,7 @@ class Dispatcher:
         except Rejected as e:
             outcome = e.failure
         except Exception as e:  # noqa: BLE001 -- last resort, see the per-operation handlers
-            outcome = Failure(FailureKind.INTERNAL, f"{type(e).__name__}: {e}")
+            outcome = Failure(FailureKind.INTERNAL, failure_text(e))
 
         if isinstance(outcome, NeedsInput):
             outcome = await protect_request_state(ex.call, outcome, self.request_state)
@@ -230,6 +235,10 @@ class Dispatcher:
             )
         ):
             return Failure(FailureKind.UNKNOWN_METHOD, "native resources are disabled for this URL")
+        if operation in {Operation.LIST_PROMPTS, Operation.GET_PROMPT} and (
+            "native" not in prompt_modes(self.registry, ex.request)
+        ):
+            return Failure(FailureKind.UNKNOWN_METHOD, "native prompts are disabled for this URL")
         match operation:
             case Operation.DESCRIBE:
                 return await self.describe(ex)
@@ -268,11 +277,7 @@ class Dispatcher:
         method = ex.call.target or ""
         for extension in self.registry.extensions.values():
             bound = extension.methods.get(method)
-            if (
-                bound is None
-                or not ex.adapter.supports_extensions
-                or extension.min_revision > ex.adapter.version
-            ):
+            if bound is None or not extension.serves(ex.adapter.version):
                 continue
             try:
                 value = await bound.call(dict(ex.call.arguments), ex)
@@ -314,9 +319,7 @@ class Dispatcher:
                 "resources/subscribe needs the session the handshake issued",
             )
         if wanted:
-            spec = visible_resource(
-                self.registry, ex.adapter, uri, core=extensions_as_core(ex.request)
-            )
+            spec = visible_resource(self.registry, ex.adapter, uri)
             if spec is None:
                 return Failure(FailureKind.RESOURCE_NOT_FOUND, f"no resource matches {uri}")
             if (refused := resource_refusal(spec, ex.principal)) is not None:
@@ -326,20 +329,12 @@ class Dispatcher:
 
     async def describe(self, ex: Exchange) -> Outcome:
         result = ex.adapter.describe_server(self.registry, ex.call)
-        modes = resource_modes(self.registry, ex.request)
-        caps = resource_capabilities(self.registry, ex.adapter, modes)
-        if (
-            "native" in modes
-            and extensions_as_core(ex.request)
-            and any(spec.legacy_only for spec in self.registry.resources_fixed.values())
-        ):
-            caps.setdefault("resources", {"listChanged": True, "subscribe": True})
-        if (
-            "native" in modes
-            and self.registry.prompts
-            and prompts_as_resources(self.registry, ex.request)
-        ):
-            caps.setdefault("resources", {})
+        caps = request_capabilities(self.registry, ex.adapter, ex.request)
+        if not native_extensions(ex):
+            # This request gets the extensions in the form of core features only.
+            caps.pop("extensions", None)
+        if extension_tools(self.registry, ex):
+            caps.setdefault("tools", {"listChanged": True})
         return Value(result=result.model_copy(update={"capabilities": caps}))
 
     async def handshake_complete(self, ex: Exchange) -> Outcome:
@@ -376,26 +371,59 @@ class Dispatcher:
         specs = dict(self.registry.tools)
         if "tool" in resource_modes(self.registry, ex.request):
             specs.update(self.registry.resource_tool_specs)
-        tools: list[ToolDef] = [
-            d for spec in specs.values() if (d := ex.adapter.describe_tool(spec)) is not None
-        ]
+        if "tool" in prompt_modes(self.registry, ex.request):
+            specs.update(self.registry.prompt_tool_specs)
+        specs.update(extension_tools(self.registry, ex))
+        forms = task_forms(self.registry, ex)
+        tools: list[ToolDef] = []
+        for spec in specs.values():
+            definition = ex.adapter.describe_tool(spec)
+            if definition is None or (spec.task and not forms.available):
+                continue
+            if spec.task and forms.native:
+                # This client gets the final result through the task, not the handle.
+                definition = definition.model_copy(
+                    update={"output_schema": spec.task_output_schema}
+                )
+            tools.append(definition)
         tools.sort(key=lambda item: item.name)
         found = self.paged(ex, tools, lambda item: item.name)
         if isinstance(found, Failure):
             return found
         shown, next_cursor = found
-        return Value(result=ListToolsResult(tools=shown, next_cursor=next_cursor))
+        result = ListToolsResult(tools=shown, next_cursor=next_cursor)
+        if tools_depend_on_the_client(self.registry, ex) or (
+            self.registry.task_records is not None and ex.adapter.supports_extensions
+        ):
+            # A shared cache must not give this list to a client with other declarations.
+            result = result.model_copy(update={"ttl_ms": 0, "cache_scope": "private"})
+        return Value(result=result)
 
     async def call_tool(self, ex: Exchange) -> Outcome:
         spec = self.registry.tools.get(ex.call.target or "")
         if spec is None and "tool" in resource_modes(self.registry, ex.request):
             spec = self.registry.resource_tool_specs.get(ex.call.target or "")
-        if spec is None or ex.adapter.describe_tool(spec) is None:
+        if spec is None and "tool" in prompt_modes(self.registry, ex.request):
+            spec = self.registry.prompt_tool_specs.get(ex.call.target or "")
+        if spec is None:
+            spec = extension_tools(self.registry, ex).get(ex.call.target or "")
+        forms = task_forms(self.registry, ex)
+        if (
+            spec is None
+            or ex.adapter.describe_tool(spec) is None
+            or (spec.task and not forms.available)
+        ):
             return Failure(FailureKind.UNKNOWN_TARGET, f"unknown tool: {ex.call.target}")
         if (refused := refusal(spec, ex.principal)) is not None:
             return Value(result=CallToolResult.failure(refused))
+        ex.task_call = spec.task
         try:
-            value = await spec.bound.call(dict(ex.call.arguments), ex)
+            try:
+                value = await spec.bound.call(dict(ex.call.arguments), ex)
+            except BaseException:
+                # The call does not return a handle, thus no client can read these tasks.
+                await ex.drop_tasks()
+                raise
         except ValidationError as e:
             return Value(result=CallToolResult.failure(f"invalid arguments:\n{e}"))
         except NeedInput:
@@ -405,16 +433,30 @@ class Dispatcher:
             # the reply is a JSON-RPC error rather than a result the model reads.
             raise
         except Exception as e:  # noqa: BLE001 -- tool faults are results, not RPC errors
-            return Value(result=CallToolResult.failure(f"{type(e).__name__}: {e}"))
-        return Value(result=CallToolResult.of(value))
+            return Value(result=CallToolResult.failure(failure_text(e)))
+        if not spec.task:
+            return Value(result=CallToolResult.of(value))
+        if not isinstance(value, TaskHandle) or value.task_id not in ex.run_tasks:
+            await ex.drop_tasks()
+            return Value(
+                result=CallToolResult.failure(
+                    f"{spec.name} must return the handle of a task that this call created"
+                )
+            )
+        await ex.drop_tasks(keep=value.task_id)
+        if forms.native:
+            created = ExtensionResult.model_validate({**value.wire(), "resultType": "task"})
+            return Value(result=created)
+        return Value(result=handle_result(value, ex))
 
     async def list_resources(self, ex: Exchange, *, params: ListParams | None = None) -> Outcome:
-        core = extensions_as_core(ex.request)
         defs: list[ResourceDef] = [
             d
             for spec in self.registry.resources_fixed.values()
-            if isinstance(d := ex.adapter.describe_resource(spec, core=core), ResourceDef)
+            if isinstance(d := ex.adapter.describe_resource(spec), ResourceDef)
         ]
+        if prompts_as_resources(self.registry, ex.request):
+            defs.extend(prompt_resources(self.registry, ex.adapter))
         defs.sort(key=lambda item: item.uri)
         found = self.paged(ex, defs, lambda item: item.uri, params)
         if isinstance(found, Failure):
@@ -425,11 +467,10 @@ class Dispatcher:
     async def list_resource_templates(
         self, ex: Exchange, *, params: ListParams | None = None
     ) -> Outcome:
-        core = extensions_as_core(ex.request)
         defs: list[ResourceTemplateDef] = [
             d
             for spec in self.registry.resources_templated
-            if isinstance(d := ex.adapter.describe_resource(spec, core=core), ResourceTemplateDef)
+            if isinstance(d := ex.adapter.describe_resource(spec), ResourceTemplateDef)
         ]
         if prompts_as_resources(self.registry, ex.request):
             defs.extend(prompt_addresses(self.registry, ex.adapter))
@@ -465,10 +506,7 @@ class Dispatcher:
         if found is None:
             return Failure(FailureKind.RESOURCE_NOT_FOUND, f"resource not found: {uri}")
         spec, variables = found
-        if (
-            visible_resource(self.registry, ex.adapter, uri, core=extensions_as_core(ex.request))
-            is None
-        ):
+        if visible_resource(self.registry, ex.adapter, uri) is None:
             return Failure(FailureKind.RESOURCE_NOT_FOUND, f"resource not found: {uri}")
         if (refused := resource_refusal(spec, ex.principal)) is not None:
             return Failure(FailureKind.ACCESS_DENIED, refused)
@@ -534,15 +572,12 @@ class Dispatcher:
     async def complete(self, ex: Exchange) -> Outcome:
         if isinstance(ex.call.params, CompleteParams) and ex.call.params.ref.type == "ref/resource":
             uri = ex.call.params.ref.uri or ""
-            spec = visible_resource(
-                self.registry, ex.adapter, uri, template=True, core=extensions_as_core(ex.request)
-            )
+            spec = visible_resource(self.registry, ex.adapter, uri, template=True)
             if spec is not None:
                 if (refused := resource_refusal(spec, ex.principal)) is not None:
                     return Failure(FailureKind.ACCESS_DENIED, refused)
             elif self.registry.match_resource(uri) is not None or any(
-                candidate.template is not None
-                and uri in (candidate.template.uri_template, candidate.legacy_uri)
+                candidate.template is not None and uri == candidate.template.uri_template
                 for candidate in self.registry.resources_templated
             ):
                 return Failure(FailureKind.RESOURCE_NOT_FOUND, f"resource not found: {uri}")

@@ -155,6 +155,35 @@ the model can read what was wrong and try again.
 A genuine protocol failure -- an unknown tool, a malformed request -- is still
 a JSON-RPC error, because there the call never reached a tool at all.
 
+The text of a failure is the class name and the message of the exception. An
+exception that defines `__mcp_repr__` supplies the text instead. Use it to tell
+the model what to do next, without the class name:
+
+<!-- name: async test_tools; fixtures: serve -->
+```python
+class OutOfStock(Exception):
+    def __mcp_repr__(self) -> str:
+        return f"No stock left for {self.args[0]}. Select a different item."
+
+
+@registry.tool
+async def order(args: Nothing) -> str:
+    """Always out of stock."""
+    raise OutOfStock("tea")
+
+
+url = await serve(registry)
+async with Client(url, AdapterSet.default().by_version["2026-07-28"]) as client:
+    await client.initialize()
+    result = await client.call_tool("order", {})
+
+assert result.is_error is True
+assert result.content[0].text == "No stock left for tea. Select a different item."
+```
+
+The same rule applies to a failure in a resource, a prompt or a middleware,
+where the text becomes the message of the JSON-RPC error.
+
 ## Without a decorator
 
 Every declaration takes the handler as an argument too, and the two forms do

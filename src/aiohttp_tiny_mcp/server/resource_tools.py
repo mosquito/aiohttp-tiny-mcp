@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from aiohttp import web
 from pydantic import BaseModel, ConfigDict, Field
 
+from aiohttp_tiny_mcp.icons import Icons, expand_icons
 from aiohttp_tiny_mcp.protocol.adapter import Adapter, RequestLike
 from aiohttp_tiny_mcp.protocol.core import Failure, Outcome, Value
 from aiohttp_tiny_mcp.protocol.models import (
@@ -27,7 +27,9 @@ if TYPE_CHECKING:
     from .registry import Registry
 
 RESOURCE_TOOL_NAMES = frozenset({"mcp_resources_list", "mcp_resources_read"})
-PROMPT_SCHEME = "mcp-prompt:"
+PROMPT_TOOL_NAMES = frozenset({"mcp_prompts_list", "mcp_prompts_get"})
+#: The scheme of a prompt that a client reads as a resource.
+PROMPT_SCHEME = "prompt:"
 NATIVE = frozenset({"native"})
 
 
@@ -45,25 +47,67 @@ def resource_modes(registry: Registry, request: RequestLike) -> frozenset[str]:
     return modes
 
 
-def extensions_as_core(request: RequestLike) -> bool:
-    """Tell if the connection asks for extensions in the form of core features."""
+def extensions_option(request: RequestLike) -> str | None:
+    """Give the `extensions` option of the connection, or None where it has none.
+
+    The option selects the form of the extensions on a revision that has
+    native extensions: `native` gives their methods only, and `core` also
+    gives their tools.
+    """
     if not isinstance(request, web.Request):
         from .stdio import StdioRequest
 
-        return isinstance(request, StdioRequest) and request.extensions_as_core
-    modes = frozenset(request.query.getall("extensions", ["native"]))
+        return request.extensions if isinstance(request, StdioRequest) else None
+    modes = frozenset(request.query.getall("extensions", []))
     if not modes <= {"native", "core"}:
         raise web.HTTPBadRequest(text="extensions must be native or core")
-    return "core" in modes
+    if "core" in modes:
+        return "core"
+    return "native" if modes else None
 
 
-def resource_capabilities(
-    registry: Registry, adapter: Adapter, modes: frozenset[str]
+def prompt_modes(registry: Registry, request: RequestLike) -> frozenset[str]:
+    """Read the forms of the prompts that the connection selects.
+
+    `native` gives the prompt methods, `resource` gives prompt addresses in the
+    resource catalogue, and `tool` gives the prompt tools. Without a value, the
+    form is native.
+    """
+    if not registry.resource_tools:
+        return NATIVE
+    if not isinstance(request, web.Request):
+        from .stdio import StdioRequest
+
+        return request.prompt_modes if isinstance(request, StdioRequest) else NATIVE
+    modes = frozenset(request.query.getall("prompts", ["native"]))
+    if not modes <= {"native", "resource", "tool"}:
+        raise web.HTTPBadRequest(text="prompts must be native, resource or tool")
+    return modes
+
+
+def check_options(registry: Registry, request: RequestLike) -> None:
+    """Refuse a connection whose form options have an unknown value."""
+    resource_modes(registry, request)
+    prompt_modes(registry, request)
+    extensions_option(request)
+
+
+def request_capabilities(
+    registry: Registry, adapter: Adapter, request: RequestLike
 ) -> dict[str, Any]:
+    """Give the capabilities of the server for the forms that the connection selects."""
+    resources = resource_modes(registry, request)
+    prompts = prompt_modes(registry, request)
     caps = dict(adapter.capabilities(registry))
-    if "native" not in modes:
+    if "native" not in resources:
         caps.pop("resources", None)
-    if "tool" in modes and registry.resource_tool_specs:
+    if "native" not in prompts:
+        caps.pop("prompts", None)
+    if "resource" in prompts and registry.prompts and "native" in resources:
+        caps.setdefault("resources", {})
+    if ("tool" in resources and registry.resource_tool_specs) or (
+        "tool" in prompts and registry.prompt_tool_specs
+    ):
         caps["tools"] = {"listChanged": True}
     return caps
 
@@ -106,38 +150,83 @@ class PromptAddress(ResourceTemplateDef):
     arguments: list[PromptArgumentDef]
 
 
+class PromptListArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str | None = Field(
+        default=None,
+        description="Keep only the prompts whose name has this text. Omit it to get each prompt.",
+    )
+    cursor: str | None = Field(
+        default=None,
+        description="Pass nextCursor to get the next page; keep query unchanged.",
+    )
+
+
+class PromptGetArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(description="A name from mcp_prompts_list.")
+    arguments: dict[str, Any] = Field(
+        default_factory=dict,
+        description="The arguments of the prompt, as mcp_prompts_list describes them.",
+    )
+
+
 def prompts_as_resources(registry: Registry, request: RequestLike) -> bool:
-    if not registry.resource_tools:
-        return False
-    if isinstance(request, web.Request):
-        return "resource" in request.query.getall("prompts", ())
+    return "resource" in prompt_modes(registry, request)
 
-    from .stdio import StdioRequest
 
-    return isinstance(request, StdioRequest) and request.prompts_as_resources
+#: The icons of a prompt address whose prompt declares none.
+PROMPT_ICONS = expand_icons([Icons.COMMENTS])
+
+
+def prompt_uri(name: str) -> str:
+    return f"{PROMPT_SCHEME}//{quote(name, safe='')}"
+
+
+def prompt_resources(registry: Registry, adapter: Adapter) -> list[ResourceDef]:
+    """Give a fixed address for each prompt that takes no argument."""
+    found = []
+    for spec in registry.prompts.values():
+        prompt = adapter.describe_prompt(spec)
+        if prompt is None or prompt.arguments:
+            continue
+        found.append(
+            ResourceDef(
+                uri=prompt_uri(prompt.name),
+                name=prompt.name,
+                description=prompt.description or f"Render the {prompt.name} prompt.",
+                mime_type="application/json",
+                icons=prompt.icons or PROMPT_ICONS,
+            )
+        )
+    return found
 
 
 def prompt_addresses(registry: Registry, adapter: Adapter) -> list[PromptAddress]:
+    """Give an address template for each prompt that takes arguments.
+
+    Each argument is one pair of the query. A client leaves an optional
+    argument out of the address.
+    """
     addresses = []
     for spec in registry.prompts.values():
         prompt = adapter.describe_prompt(spec)
-        if prompt is None:
+        if prompt is None or not prompt.arguments:
             continue
-        uri = f"{PROMPT_SCHEME}///{quote(prompt.name, safe='')}"
+        pairs = "&".join(f"{quote(arg.name, safe='')}={{{arg.name}}}" for arg in prompt.arguments)
         description = prompt.description or f"Render the {prompt.name} prompt."
-        if prompt.arguments:
-            uri += "?arguments={arguments}"
-            fields = ", ".join(
-                f"{arg.name} ({'required' if arg.required else 'optional'})"
-                for arg in prompt.arguments
-            )
-            description += f" Percent-encode the JSON arguments object. Fields: {fields}."
+        optional = [arg.name for arg in prompt.arguments if not arg.required]
+        if optional:
+            description += f" Optional: {', '.join(optional)}; leave an optional pair out."
         addresses.append(
             PromptAddress(
-                uri_template=uri,
+                uri_template=f"{prompt_uri(prompt.name)}?{pairs}",
                 name=prompt.name,
                 description=description,
                 mime_type="application/json",
+                icons=prompt.icons or PROMPT_ICONS,
                 arguments=prompt.arguments,
             )
         )
@@ -145,29 +234,24 @@ def prompt_addresses(registry: Registry, adapter: Adapter) -> list[PromptAddress
 
 
 def prompt_address(uri: str) -> tuple[str, dict[str, Any]]:
+    """Divide a prompt address into the name of the prompt and its arguments."""
     address = urlsplit(uri)
-    name = address.path.removeprefix("/")
     # Python 3.10 rejects an empty query in strict mode.
     params = (
         parse_qs(address.query, keep_blank_values=True, strict_parsing=True, errors="strict")
         if address.query
         else {}
     )
-    encoded = params.get("arguments", ["{}"])
     if (
-        address.netloc
+        not address.netloc
+        or address.path
         or address.fragment
-        or not address.path.startswith("/")
-        or not name
-        or "/" in name
-        or set(params) - {"arguments"}
-        or len(encoded) != 1
+        or any(len(values) != 1 for values in params.values())
     ):
         raise ValueError("invalid prompt address")
-    arguments = json.loads(encoded[0])
-    if not isinstance(arguments, dict):
-        raise ValueError("prompt arguments must be a JSON object")
-    return unquote(name, errors="strict"), arguments
+    return unquote(address.netloc, errors="strict"), {
+        name: values[0] for name, values in params.items()
+    }
 
 
 def resource_result(outcome: Outcome) -> CallToolResult:
@@ -184,29 +268,34 @@ async def mcp_resources_list(args: ResourceListArguments, ex: Exchange) -> CallT
     from .dispatcher import Dispatcher
 
     entries: list[tuple[str, ResourceDef | ResourceTemplateDef]] = []
-    core = extensions_as_core(ex.request)
     query = (args.query or "").casefold()
+    with_prompts = prompts_as_resources(ex.registry, ex.request)
     if args.templates is not True:
         entries.extend(
             (f"resource:{definition.uri}", definition)
             for spec in ex.registry.resources_fixed.values()
-            if isinstance(definition := ex.adapter.describe_resource(spec, core=core), ResourceDef)
+            if isinstance(definition := ex.adapter.describe_resource(spec), ResourceDef)
             and query in definition.uri.casefold()
         )
+        if with_prompts:
+            entries.extend(
+                (f"resource:{definition.uri}", definition)
+                for definition in prompt_resources(ex.registry, ex.adapter)
+                if query in definition.uri.casefold()
+            )
     if args.templates is not False:
         entries.extend(
             (f"template:{definition.uri_template}", definition)
             for spec in ex.registry.resources_templated
-            if isinstance(
-                definition := ex.adapter.describe_resource(spec, core=core), ResourceTemplateDef
-            )
+            if isinstance(definition := ex.adapter.describe_resource(spec), ResourceTemplateDef)
             and query in definition.uri_template.casefold()
         )
-        entries.extend(
-            (f"template:{address.uri_template}", address)
-            for address in prompt_addresses(ex.registry, ex.adapter)
-            if query in address.uri_template.casefold()
-        )
+        if with_prompts:
+            entries.extend(
+                (f"template:{address.uri_template}", address)
+                for address in prompt_addresses(ex.registry, ex.adapter)
+                if query in address.uri_template.casefold()
+            )
     entries.sort(key=lambda entry: entry[0])
     page = Dispatcher(ex.registry).paged(
         ex, entries, lambda entry: entry[0], ListParams(cursor=args.cursor)
@@ -237,13 +326,65 @@ async def mcp_resources_read(args: ResourceReadArguments, ex: Exchange) -> CallT
     from .dispatcher import Dispatcher
 
     dispatcher = Dispatcher(ex.registry)
-    if args.uri.casefold().startswith(PROMPT_SCHEME):
+    if args.uri.casefold().startswith(PROMPT_SCHEME) and prompts_as_resources(
+        ex.registry, ex.request
+    ):
         return resource_result(await dispatcher.read_prompt_address(ex, args.uri))
     return resource_result(await dispatcher.read_resource(ex, uri=args.uri))
 
 
 def resource_tool_specs() -> dict[str, ToolSpec]:
     return {
-        "mcp_resources_list": ToolSpec.build(mcp_resources_list, annotations=Hint.READ_ONLY),
-        "mcp_resources_read": ToolSpec.build(mcp_resources_read),
+        "mcp_resources_list": ToolSpec.build(
+            mcp_resources_list, annotations=Hint.READ_ONLY, icons=[Icons.FOLDER]
+        ),
+        "mcp_resources_read": ToolSpec.build(mcp_resources_read, icons=[Icons.FILE_LINES]),
+    }
+
+
+async def mcp_prompts_list(args: PromptListArguments, ex: Exchange) -> CallToolResult:
+    """Call this tool to see the prompt templates of the server and their arguments."""
+    from .dispatcher import Dispatcher
+
+    query = (args.query or "").casefold()
+    prompts = [
+        prompt
+        for spec in ex.registry.prompts.values()
+        if (prompt := ex.adapter.describe_prompt(spec)) is not None
+        and query in prompt.name.casefold()
+    ]
+    prompts.sort(key=lambda item: item.name)
+    page = Dispatcher(ex.registry).paged(
+        ex, prompts, lambda item: item.name, ListParams(cursor=args.cursor)
+    )
+    if isinstance(page, Failure):
+        return CallToolResult.failure(page.message)
+    shown, next_cursor = page
+    result: dict[str, Any] = {
+        "items": [
+            prompt.model_dump(
+                mode="json", by_alias=True, exclude_none=True, exclude={"title", "icons"}
+            )
+            for prompt in shown
+        ]
+    }
+    if next_cursor is not None:
+        result["nextCursor"] = next_cursor
+    return CallToolResult.of(result)
+
+
+async def mcp_prompts_get(args: PromptGetArguments, ex: Exchange) -> CallToolResult:
+    """Render one prompt template with its arguments and return its messages."""
+    from .dispatcher import Dispatcher
+
+    outcome = await Dispatcher(ex.registry).get_prompt(ex, name=args.name, arguments=args.arguments)
+    return resource_result(outcome)
+
+
+def prompt_tool_specs() -> dict[str, ToolSpec]:
+    return {
+        "mcp_prompts_list": ToolSpec.build(
+            mcp_prompts_list, annotations=Hint.READ_ONLY, icons=[Icons.COMMENTS]
+        ),
+        "mcp_prompts_get": ToolSpec.build(mcp_prompts_get, icons=[Icons.CODE]),
     }

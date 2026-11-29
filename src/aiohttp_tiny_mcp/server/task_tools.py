@@ -1,0 +1,163 @@
+"""Give a task to the client in the form that the client can use.
+
+A client that declares the Tasks extension gets the native result and reads
+the task with `tasks/get`. Other clients get the handle as a tool result and
+read the task with the tool `mcp_task_get`, which the extension declares.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel, Field
+
+from aiohttp_tiny_mcp.protocol.models import (
+    CallToolResult,
+    TaskHandle,
+    TaskStatus,
+    TextContent,
+)
+
+from .exchange import Exchange
+from .extension_tools import declares, shows_tools
+from .task_records import TaskRecord
+
+if TYPE_CHECKING:
+    from .registry import Registry
+
+TASKS_EXTENSION = "io.modelcontextprotocol/tasks"
+TASK_TOOL_NAMES = frozenset({"mcp_task_get", "mcp_task_cancel"})
+
+#: The wait that a tool result recommends to the model, in seconds.
+SUGGESTED_WAIT = 30
+
+
+@dataclass(frozen=True, slots=True)
+class TaskForms:
+    """The forms of a task that one request can use."""
+
+    #: The client declares the Tasks extension on this request.
+    native: bool
+    #: The request gets the tools `mcp_task_get` and `mcp_task_cancel`.
+    tools: bool
+
+    @property
+    def available(self) -> bool:
+        return self.native or self.tools
+
+
+NO_TASKS = TaskForms(native=False, tools=False)
+
+
+def task_forms(registry: Registry, ex: Exchange) -> TaskForms:
+    """Select the forms of a task for this request.
+
+    The tools follow the rule for the tools of each extension.
+    """
+    spec = registry.extensions.get(TASKS_EXTENSION)
+    if spec is None or not spec.serves(ex.adapter.version):
+        return NO_TASKS
+    return TaskForms(
+        native=declares(ex, TASKS_EXTENSION),
+        tools=bool(spec.tools) and shows_tools(ex, TASKS_EXTENSION),
+    )
+
+
+def owner_of(ex: Exchange) -> str | None:
+    """Give the identity that owns the tasks of this caller, or None without one."""
+    return ex.principal.identity if ex.principal is not None else None
+
+
+def suggested_wait(ex: Exchange) -> int:
+    return max(1, int(min(SUGGESTED_WAIT, ex.registry.tasks.max_wait)))
+
+
+class TaskNotReady(Exception):
+    """The task did not reach a final state in the time of the call."""
+
+    def __init__(self, record: TaskRecord, wait: int) -> None:
+        super().__init__(record.id)
+        self.record = record
+        self.wait = wait
+
+    def __mcp_repr__(self) -> str:
+        progress = f": {self.record.message}" if self.record.message else ""
+        return (
+            f"Task {self.record.id} is still working{progress}. "
+            f"Call mcp_task_get again with wait={self.wait}."
+        )
+
+
+class TaskFailed(Exception):
+    """The work of the task ended with an error."""
+
+    def __init__(self, record: TaskRecord) -> None:
+        super().__init__(record.id)
+        self.record = record
+
+    def __mcp_repr__(self) -> str:
+        reason = (self.record.error or {}).get("message") or self.record.message or "no details"
+        return f"Task {self.record.id} failed: {reason}"
+
+
+class TaskCancelled(Exception):
+    """The task was cancelled and has no result."""
+
+    def __init__(self, record: TaskRecord) -> None:
+        super().__init__(record.id)
+        self.record = record
+
+    def __mcp_repr__(self) -> str:
+        reason = f": {self.record.message}" if self.record.message else "."
+        return f"Task {self.record.id} was cancelled{reason}"
+
+
+class TaskGet(BaseModel):
+    task_id: str = Field(description="The id of the task.")
+    wait: float = Field(
+        default=0,
+        ge=0,
+        description="Seconds to wait for the result. 0 returns the current state at once.",
+    )
+
+
+class TaskCancel(BaseModel):
+    task_id: str = Field(description="The id of the task.")
+
+
+async def mcp_task_get(args: TaskGet, ex: Exchange) -> CallToolResult:
+    """Get the result of a task that a tool started.
+
+    Returns the result of that tool when the task is complete. Otherwise the
+    call fails with a text that tells the state of the task. Set `wait` to
+    hold the call until the task is complete.
+    """
+    record = await ex.registry.tasks.wait(args.task_id, owner_of(ex), args.wait)
+    if record.status is TaskStatus.COMPLETED:
+        return CallToolResult.model_validate(record.result or {"content": []})
+    if record.status is TaskStatus.FAILED:
+        raise TaskFailed(record)
+    if record.status is TaskStatus.CANCELLED:
+        raise TaskCancelled(record)
+    raise TaskNotReady(record, suggested_wait(ex))
+
+
+async def mcp_task_cancel(args: TaskCancel, ex: Exchange) -> str:
+    """Cancel a task that a tool started.
+
+    A task that is already complete stays complete, and its result stays readable.
+    """
+    record = await ex.registry.tasks.cancel(args.task_id, owner_of(ex))
+    if record.status is TaskStatus.CANCELLED:
+        return f"Task {record.id} is cancelled."
+    return f"Task {record.id} is already {record.status}. It was not cancelled."
+
+
+def handle_result(handle: TaskHandle[Any], ex: Exchange) -> CallToolResult:
+    """Give the handle as a tool result to a client without native Tasks."""
+    text = (
+        f"Task {handle.task_id} started. To get the result, call mcp_task_get with "
+        f'task_id="{handle.task_id}" and wait={suggested_wait(ex)}.'
+    )
+    return CallToolResult(content=[TextContent(text=text)], structured_content=handle.wire())

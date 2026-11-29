@@ -11,7 +11,7 @@ from enum import Enum
 from math import isfinite
 from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Generic, Literal, TypeVar
 
 from pydantic import (
     BaseModel,
@@ -35,6 +35,21 @@ def serialized(payload: Any) -> bytes:
     values `Model.wire` returns. Non-ASCII characters stay as they are.
     """
     return to_json(payload)
+
+
+class StringEnum(str, Enum):
+    """A string enum that formats as its value on every Python.
+
+    From 3.11 a plain `str, Enum` formats as `Class.MEMBER` where 3.10 gave
+    the value, so a name reaching a message or a wire field would change with
+    the interpreter.
+    """
+
+    def __str__(self) -> str:
+        return str(self.value)
+
+    def __format__(self, format_spec: str) -> str:
+        return format(str(self), format_spec)
 
 
 class Model(BaseModel):
@@ -334,6 +349,38 @@ class CallToolResult(ResultModel):
             case _:
                 text = json.dumps(value, ensure_ascii=False, default=str)
                 return cls(content=[TextContent(text=text)], structured_content=json.loads(text))
+
+
+class TaskStatus(StringEnum):
+    """The state of a task."""
+
+    WORKING = "working"
+    INPUT_REQUIRED = "input_required"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+    def is_final(self) -> bool:
+        """Tell if the task cannot change its state again."""
+        return self in (TaskStatus.COMPLETED, TaskStatus.CANCELLED, TaskStatus.FAILED)
+
+
+ResultT = TypeVar("ResultT")
+
+
+class TaskHandle(Model, Generic[ResultT]):
+    """The state of a task. A tool returns it in place of its result.
+
+    The type argument names the result that the task gives when it is complete.
+    """
+
+    task_id: str
+    status: TaskStatus = TaskStatus.WORKING
+    status_message: str | None = None
+    created_at: str
+    last_updated_at: str
+    ttl_ms: int | None = None
+    poll_interval_ms: int | None = None
 
 
 class ResourceDef(Model):

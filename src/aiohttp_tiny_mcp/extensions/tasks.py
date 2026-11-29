@@ -1,0 +1,110 @@
+"""Let a tool return a task that the client reads later (MCP Tasks extension)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from aiohttp_tiny_mcp.extensions import Extension, ExtensionResult
+from aiohttp_tiny_mcp.icons import Icons
+from aiohttp_tiny_mcp.protocol.core import Failure, FailureKind, Rejected
+from aiohttp_tiny_mcp.protocol.models import Hint, Model, TaskStatus
+from aiohttp_tiny_mcp.server.exchange import Exchange
+from aiohttp_tiny_mcp.server.extension_tools import declares
+from aiohttp_tiny_mcp.server.task_records import TaskNotFound, TaskRecords, positive
+from aiohttp_tiny_mcp.server.task_tools import (
+    TASKS_EXTENSION,
+    mcp_task_cancel,
+    mcp_task_get,
+    owner_of,
+)
+from aiohttp_tiny_mcp.storage.sessions import SessionStore
+
+
+class TaskParams(Model):
+    task_id: str
+
+
+def require_declaration(ex: Exchange) -> None:
+    """Refuse a task method of a client that did not declare the extension."""
+    if declares(ex, TASKS_EXTENSION):
+        return
+    raise Rejected(
+        Failure(
+            FailureKind.MISSING_REQUIRED_CAPABILITY,
+            "client did not declare the Tasks extension",
+            data={"requiredCapabilities": {"extensions": {TASKS_EXTENSION: {}}}},
+        )
+    )
+
+
+def not_found(task_id: str) -> Rejected:
+    return Rejected(Failure(FailureKind.INVALID_PARAMS, f"Task not found: {task_id}"))
+
+
+async def get_task(args: TaskParams, ex: Exchange) -> ExtensionResult:
+    """Return the state of a task, with its result when the task is complete."""
+    require_declaration(ex)
+    try:
+        record = await ex.registry.tasks.read(args.task_id, owner_of(ex))
+    except TaskNotFound:
+        raise not_found(args.task_id) from None
+    state: dict[str, Any] = record.handle().wire()
+    if record.status is TaskStatus.COMPLETED:
+        state["result"] = dict(record.result or {})
+    elif record.status is TaskStatus.FAILED:
+        state["error"] = dict(record.error or {})
+    return ExtensionResult.model_validate(state)
+
+
+async def cancel_task(args: TaskParams, ex: Exchange) -> ExtensionResult:
+    """Cancel a task. The reply is an empty acknowledgement."""
+    require_declaration(ex)
+    try:
+        await ex.registry.tasks.cancel(args.task_id, owner_of(ex))
+    except TaskNotFound:
+        raise not_found(args.task_id) from None
+    return ExtensionResult()
+
+
+class Tasks(Extension):
+    """Settings of the Tasks extension for one registry.
+
+    Each time is a number of seconds. `store` holds the task records; without
+    it, the records go to the session store of the registry. A record stays
+    for `retention` seconds after its last write. `poll_interval` is the
+    interval that the client gets as advice. `max_wait` is the longest wait of
+    one `mcp_task_get` call. `tools` installs the tools `mcp_task_get` and
+    `mcp_task_cancel` for clients without native Tasks.
+    """
+
+    def __init__(
+        self,
+        *,
+        store: SessionStore | None = None,
+        retention: float = 3600,
+        poll_interval: float = 5,
+        max_wait: float = 120,
+        tools: bool = True,
+    ) -> None:
+        # The native methods need the per-request declaration of 2026-07-28.
+        super().__init__(TASKS_EXTENSION)
+        self.store = store
+        self.retention = positive("retention", retention)
+        self.poll_interval = positive("poll_interval", poll_interval)
+        self.max_wait = positive("max_wait", max_wait)
+        self.method("tasks/get", get_task)
+        self.method("tasks/cancel", cancel_task)
+        if tools:
+            self.tool(mcp_task_get, annotations=Hint.READ_ONLY, icons=[Icons.HOURGLASS_HALF])
+            self.tool(mcp_task_cancel, icons=[Icons.XMARK])
+
+    def attach(self, registry: Any) -> None:
+        registry.task_records = TaskRecords(
+            self.store if self.store is not None else registry.session_store,
+            retention=self.retention,
+            poll_interval=self.poll_interval,
+            max_wait=self.max_wait,
+        )
+
+
+__all__ = ["TASKS_EXTENSION", "Tasks"]

@@ -43,19 +43,19 @@ class StdioRequest:
         app_state: dict[Any, Any] | None = None,
         *,
         resources: Literal["native", "tool"] | None = None,
-        prompts: Literal["native", "resource"] | None = None,
+        prompts: Literal["native", "resource", "tool"] | None = None,
         extensions: Literal["native", "core"] | None = None,
     ) -> None:
         if resources not in (None, "native", "tool"):
             raise ValueError("resources must be native or tool")
-        if prompts not in (None, "native", "resource"):
-            raise ValueError("prompts must be native or resource")
+        if prompts not in (None, "native", "resource", "tool"):
+            raise ValueError("prompts must be native, resource or tool")
         self.app: dict[Any, Any] = app_state if app_state is not None else {}
         self.resource_modes = frozenset({resources or "native"})
         if extensions not in (None, "native", "core"):
             raise ValueError("extensions must be native or core")
-        self.prompts_as_resources = prompts == "resource"
-        self.extensions_as_core = extensions == "core"
+        self.prompt_modes = frozenset({prompts or "native"})
+        self.extensions = extensions
 
 
 async def serve_stdio(
@@ -66,7 +66,7 @@ async def serve_stdio(
     adapters: AdapterSet | None = None,
     app_state: dict[Any, Any] | None = None,
     resources: Literal["native", "tool"] | None = None,
-    prompts: Literal["native", "resource"] | None = None,
+    prompts: Literal["native", "resource", "tool"] | None = None,
     extensions: Literal["native", "core"] | None = None,
 ) -> None:
     """Serve an injectable reader/writer pair, without requiring process stdin/stdout."""
@@ -189,6 +189,8 @@ async def serve_stdio(
             tasks.append(task)
         with suppress(Exception):
             await stop(*tasks)
+        with suppress(Exception):
+            await registry.aclose()
 
 
 async def stdin_reader() -> asyncio.StreamReader:
@@ -217,7 +219,7 @@ async def run_stdio(
     adapters: AdapterSet | None = None,
     app_state: dict[Any, Any] | None = None,
     resources: Literal["native", "tool"] | None = None,
-    prompts: Literal["native", "resource"] | None = None,
+    prompts: Literal["native", "resource", "tool"] | None = None,
     extensions: Literal["native", "core"] | None = None,
 ) -> None:
     """Serve `registry` over real stdin/stdout until stdin closes."""

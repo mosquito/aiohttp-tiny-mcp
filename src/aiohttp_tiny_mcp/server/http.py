@@ -51,7 +51,7 @@ from .dispatcher import Dispatcher
 from .exchange import Exchange, is_reply, relay_reply
 from .registry import Registry
 from .resource_auth import allowed_resource
-from .resource_tools import resource_capabilities, resource_modes
+from .resource_tools import check_options, request_capabilities
 from .subscriptions import relays, wanted
 from .tasks import stop
 
@@ -241,7 +241,12 @@ class Endpoint:
         log.debug("adding the MCP routes to %r", app)
         app[MCP_ENDPOINT] = self
         app.add_routes(self.routes(path, name=name))
+        app.on_shutdown.append(self.closing)
         return app
+
+    async def closing(self, app: web.Application) -> None:
+        """Stop the work of the registry when the application stops."""
+        await self.registry.aclose()
 
     def app(
         self, path: str = "/mcp", *, mask_tokens_in_logs: bool = True, **kw: Any
@@ -318,7 +323,7 @@ class Endpoint:
         return None
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
-        resource_modes(self.registry, request)
+        check_options(self.registry, request)
         try:
             self.check_origin(request)
         except Rejected as e:
@@ -436,7 +441,7 @@ class Endpoint:
         """Serve legacy notifications, re-reading subscriptions to include changes from other
         nodes.
         """
-        resource_modes(self.registry, request)
+        check_options(self.registry, request)
         try:
             self.check_origin(request)
         except Rejected as e:
@@ -486,9 +491,7 @@ class Endpoint:
         principal: Principal | None = None,
     ) -> None:
         """Relay changes with their hub ids, re-reading subscriptions each pass."""
-        capabilities = resource_capabilities(
-            self.registry, adapter, resource_modes(self.registry, request)
-        )
+        capabilities = request_capabilities(self.registry, adapter, request)
         events = await self.resumed(request, topic(NOTIFICATIONS))
         while True:
             found = await events.poll()

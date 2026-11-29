@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
@@ -53,6 +54,45 @@ def check_query_property(property_schema: dict[str, Any], name: str, *, item: bo
         raise ValueError(f"Query parameter {name!r} must be a scalar or a list of scalars.")
 
 
+#: The query options that select the resource interface of the endpoint.
+RESOURCE_OPTIONS: dict[str, Any] = {
+    "resources": {
+        "title": "Resources",
+        "type": "string",
+        "enum": ["native", "tool"],
+        "description": "How the client gets resources. With no selection, the interface is native.",
+    },
+    "prompts": {
+        "title": "Prompts",
+        "type": "string",
+        "enum": ["native", "resource", "tool"],
+        "description": (
+            "How the client gets prompts. resource puts them in the resource catalogue, "
+            "tool gives the prompt tools. With no selection, the interface is native."
+        ),
+    },
+}
+
+#: The query option that selects the form of the extensions.
+EXTENSION_OPTIONS: dict[str, Any] = {
+    "extensions": {
+        "title": "Extensions",
+        "type": "string",
+        "enum": ["native", "core"],
+        "description": (
+            "The form of the extensions on 2026-07-28. core gives them as resources and "
+            "tools only. native gives no extension tools."
+        ),
+    },
+}
+
+
+def built_in_options(*, resource_tools: bool) -> dict[str, Any]:
+    """Give the schema properties of the query options that each endpoint reads."""
+    options = {**RESOURCE_OPTIONS, **EXTENSION_OPTIONS} if resource_tools else EXTENSION_OPTIONS
+    return deepcopy(options)
+
+
 @dataclass(frozen=True)
 class ConsoleEndpoint:
     """Describe an existing MCP route and its query fields for the console."""
@@ -63,8 +103,13 @@ class ConsoleEndpoint:
     auth: Sequence[Literal["none", "basic", "bearer", "query", "custom", "oauth"]] | None = None
     server_name: str | None = None
 
-    def definition(self) -> dict[str, Any]:
-        """Return validated, JSON-compatible endpoint metadata."""
+    def definition(self, *, resource_tools: bool = True) -> dict[str, Any]:
+        """Return validated, JSON-compatible endpoint metadata.
+
+        The query fields of the application come first. The options that the
+        endpoint always reads come after them. A field of the application
+        replaces an option with the same name.
+        """
         if (
             not isinstance(self.path, str)
             or not self.path.startswith("/")
@@ -110,6 +155,15 @@ class ConsoleEndpoint:
                 raise ValueError("A console endpoint query must describe named fields.")
             for name, property_schema in schema["properties"].items():
                 check_query_property(property_schema, name)
+        declared = schema["properties"]
+        options = built_in_options(resource_tools=resource_tools)
+        schema = {
+            **schema,
+            "properties": {
+                **declared,
+                **{name: option for name, option in options.items() if name not in declared},
+            },
+        }
         return {
             "path": self.path,
             "description": self.description,
@@ -135,7 +189,9 @@ class Console:
         resource_tools: bool = True,
     ) -> None:
         self.endpoints = tuple(endpoints or ())
-        self.endpoint_definitions = [endpoint.definition() for endpoint in self.endpoints]
+        self.endpoint_definitions = [
+            endpoint.definition(resource_tools=resource_tools) for endpoint in self.endpoints
+        ]
         paths = [endpoint.path for endpoint in self.endpoints]
         if len(paths) != len(set(paths)):
             raise ValueError("Console endpoint paths must be unique.")
@@ -155,6 +211,12 @@ class Console:
         return {
             "ENDPOINT": self.endpoint_path,
             "ENDPOINTS": json.dumps(self.endpoint_definitions),
+            "ENDPOINT_OPTIONS": json.dumps(
+                {
+                    "type": "object",
+                    "properties": built_in_options(resource_tools=self.resource_tools),
+                }
+            ),
             "BASE": base,
             "TITLE": self.title,
             "DESCRIPTION": self.description,

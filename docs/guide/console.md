@@ -212,6 +212,15 @@ removes the saved credentials for the current endpoint path.
 Closing or cancelling the dialog does not save edits. If browser storage is
 unavailable, credentials remain usable for the current page only.
 
+The dialog also shows the query options that each endpoint of this package
+reads: `resources`, `prompts` and `extensions`. They come after the fields of
+the declaration, and they are present for an endpoint without a declaration
+too. An option without a selection stays out of the URL. A declared field
+with the same name replaces the option. `Console(resource_tools=False)` leaves
+only `extensions`. To use native resources and resource tools at the same
+time, type `?resources=native&resources=tool` in the URL field; the selector
+holds one value.
+
 Query models must contain named scalar fields or lists of scalars. Strings,
 numbers, integers, booleans, enums, and nullable fields are supported. Nested
 objects, recursive models, and unions of different non-null types are rejected.
@@ -292,20 +301,33 @@ headers are included only when their endpoint origin and path match. Clear
 and use the agent's own sign-in flow where supported. Query tokens remain part
 of the URL. The console does not copy its OAuth client registration to agents.
 
-Pi, Antigravity, and Copilot configurations default to `resources=tool` for compatibility.
-Other agents default to native resources without a `resources` query parameter.
-Selecting both checkboxes generates
-`resources=tool&resources=native`. These choices replace existing `resources`
-values and preserve other query parameters. These presets do not imply that
-every version of an agent lacks native resource support.
-Selecting only native resources removes all existing `resources` parameters.
-The Antigravity format and paths were checked on 2026-11-21.
+Three selectors set the form options of the generated URL. Selecting an agent
+sets its defaults, and you can change each one.
 
-Codex defaults to native resources with **include prompts** enabled. This adds
-`prompts=resource` to the generated URL. Select or clear **include prompts**
-when using native resources to control this setting. The resource tools already
-include [prompt addresses](prompts.md#clients-without-native-prompts), including
-in the Pi preset.
+| Selector | Values | URL |
+| --- | --- | --- |
+| **Resources** | native, as tools, as tools + native | `resources=tool`, or `resources=tool&resources=native`; native alone adds nothing |
+| **Prompts** | native, as resources, as tools, and each of the two with native | `prompts=resource`, `prompts=tool`, with `prompts=native` for a combination; native alone adds nothing |
+| **Extensions** | by client, native, core | `extensions=native` or `extensions=core`; by client adds nothing |
+
+These choices replace existing `resources`, `prompts` and `extensions` values
+and preserve other query parameters.
+
+| Agent | Resources | Prompts | Extensions |
+| --- | --- | --- | --- |
+| Claude Code, Cursor, Gemini CLI, OpenCode | native | native | by client |
+| Codex | native | as resources | by client |
+| Pi | native | as resources | core |
+| Antigravity | as tools | as tools | core |
+| Copilot | as tools | as tools + native | core |
+
+With **by client**, the server follows the declaration of the client.
+Antigravity gets each feature through tools. Pi has no native extensions.
+Copilot gets **core**, because Copilot CLI declares the Tasks extension and is
+not known to handle a task result. See [the forms of the prompts](prompts.md#clients-without-native-prompts)
+and [the `extensions` option](extension-compatibility.md#the-extensions-option).
+These presets do not imply that every version of an agent lacks native
+support. The Antigravity format and paths were checked on 2026-11-21.
 
 When the registry disables resource tools, pass the same setting to the console:
 
@@ -370,31 +392,19 @@ The viewer does not activate skills in an agent. For a dynamic manifest,
 click the instruction URI to read its current content; there are no published
 digests to verify. A failed skill listing leaves the rest of the catalog available.
 
-On older revisions, the console shows ordinary **Resources** and **Resource templates**.
-There is no **Extensions** or **Skills** group. Compatibility routes use the
-`mcp-extensions://{name}/...` namespace and the standard resource API.
+On older revisions, the console shows the resources and the tools of an
+extension as ordinary **Resources**, **Resource templates** and **Tools**.
+There is no **Extensions** or **Skills** group, because an older revision does
+not declare extensions. For skills, read `skills://list` under **Resources**,
+then the root of a skill such as `skill://deploy`. The files are under
+**Resource templates** as `skill://deploy/{+path}`.
 
-To list skills on `2025-11-25` or another older revision:
+Custom handlers use `extension.method()`; their files belong to
+`extension.resource()`, and operations for a model belong to `extension.tool()`.
+Install the extension after declaring them. Restart the server and reload the
+viewer after changing declarations, including with an editable install.
 
-1. Under **Resources**, select
-   `mcp-extensions://io.modelcontextprotocol/skills/skills/list` and click **Read**.
-2. Inspect the JSON catalogue. Click a file URI under **Read a resource** to open it.
-3. For skill details, select the resource template
-   `mcp-extensions://io.modelcontextprotocol/skills/skills/get?params={params}`.
-   Enter `{"uri":"<skill-uri>"}` in `params` and click **Read**.
-   The viewer percent-encodes the JSON for you.
-4. If the listing returns `nextCursor`, select the `skills/list?params={params}`
-   template and enter `{"cursor":"<nextCursor>"}` to read the next page.
-
-The viewer does not call native `skills/list` or `skills/get` on older revisions.
-Every registered method has a resource route automatically. Custom handlers
-use `extension.method()`; their files belong to `extension.resource()`.
-Install the extension after declaring its methods and files. Restart the server
-and reload the viewer after changing declarations, including with an editable install.
-
-The manifest remains an ordinary JSON resource that describes the available
-routes. It does not declare protocol extension support. See
-[Extension compatibility through resources](extension-compatibility.md) and
+See [Extensions for each client](extension-compatibility.md) and
 [Dynamic skills](dynamic-skills.md).
 
 ## Questions

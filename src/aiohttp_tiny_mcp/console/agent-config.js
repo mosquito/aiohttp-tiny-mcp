@@ -1,15 +1,34 @@
 "use strict";
 
+// The form of the resources that each agent gets by default. Antigravity gets
+// each feature through tools. Native resource support is not confirmed for
+// Copilot, thus it gets the tools too.
 function agentResourceDefaults(agent) {
-  return ['pi', 'antigravity', 'copilot'].includes(agent) ? ['tool'] : ['native'];
+  return ['antigravity', 'copilot'].includes(agent) ? ['tool'] : ['native'];
 }
 
-function agentPromptResourceDefault(agent) {
-  return agent === 'codex';
+// The forms of the prompts that each agent gets by default.
+// Codex and Pi have native resources and no native prompts, thus they read
+// prompt addresses. Antigravity gets the prompt tools only. Native prompts are
+// not confirmed for Copilot CLI, thus Copilot gets the tools and keeps the
+// native form.
+function agentPromptDefaults(agent) {
+  if (['codex', 'pi'].includes(agent)) return ['resource'];
+  if (agent === 'antigravity') return ['tool'];
+  return agent === 'copilot' ? ['tool', 'native'] : ['native'];
+}
+
+// The form of the extensions that each agent gets by default. An empty value
+// leaves the choice to the server, which follows the declaration of the client.
+// Antigravity and Pi have no native extensions, thus they get the extensions as
+// core features. Copilot CLI declares an extension that it is not known to
+// handle, thus Copilot gets the same.
+function agentExtensionsDefault(agent) {
+  return ['antigravity', 'copilot', 'pi'].includes(agent) ? 'core' : '';
 }
 
 function agentConfigurations({endpoint, name = 'mcp', headers = {}, level = 'user',
-  resourceTools = true, resourceModes, promptResources} = {}) {
+  resourceTools = true, resourceModes, promptModes, extensions} = {}) {
   if (!['project', 'user'].includes(level)) {
     throw new Error('Choose Project or User configuration level.');
   }
@@ -42,28 +61,52 @@ function agentConfigurations({endpoint, name = 'mcp', headers = {}, level = 'use
     }
   }
   const credentials = entries.length ? {headers: Object.fromEntries(entries)} : {};
-  const withResources = (modes, includePromptResources) => {
+  const withResources = (modes, prompts) => {
     if (!Array.isArray(modes) || !modes.length || modes.some(mode => !['tool', 'native'].includes(mode))) {
       throw new Error('Select at least one resource interface.');
+    }
+    if (!Array.isArray(prompts) || !prompts.length
+        || prompts.some(mode => !['native', 'resource', 'tool'].includes(mode))) {
+      throw new Error('Select at least one prompt interface.');
     }
     const queryStart = endpoint.indexOf('?');
     const base = queryStart === -1 ? endpoint : endpoint.slice(0, queryStart);
     const parameters = queryStart === -1 ? [] : endpoint.slice(queryStart + 1).split('&')
       .filter(parameter => {
         const pair = new URLSearchParams(parameter);
-        return parameter && !pair.has('resources') && pair.get('prompts') !== 'resource';
+        return parameter && !pair.has('resources') && !pair.has('prompts');
       });
     const selected = [...new Set(modes)];
     if (selected.includes('tool')) {
       parameters.push('resources=tool');
       if (selected.includes('native')) parameters.push('resources=native');
     }
-    if (includePromptResources && selected.includes('native')) parameters.push('prompts=resource');
+    // The native form alone is the default, thus it needs no parameter.
+    const forms = ['resource', 'tool', 'native'].filter(mode => prompts.includes(mode));
+    if (forms.join() !== 'native') parameters.push(...forms.map(mode => `prompts=${mode}`));
     return parameters.length ? `${base}?${parameters.join('&')}` : base;
   };
-  const endpointFor = agent => !resourceTools ? endpoint : withResources(
-    resourceModes === undefined ? agentResourceDefaults(agent) : resourceModes,
-    promptResources ?? agentPromptResourceDefault(agent));
+  const withExtensions = (address, mode) => {
+    if (!['', 'native', 'core'].includes(mode)) {
+      throw new Error('Select native, core, or no form for the extensions.');
+    }
+    const queryStart = address.indexOf('?');
+    const base = queryStart === -1 ? address : address.slice(0, queryStart);
+    const parameters = queryStart === -1 ? [] : address.slice(queryStart + 1).split('&')
+      .filter(parameter => parameter && !new URLSearchParams(parameter).has('extensions'));
+    if (mode) parameters.push(`extensions=${mode}`);
+    return parameters.length ? `${base}?${parameters.join('&')}` : base;
+  };
+  const endpointFor = agent => {
+    const address = !resourceTools ? endpoint : withResources(
+      resourceModes === undefined ? agentResourceDefaults(agent) : resourceModes,
+      promptModes === undefined ? agentPromptDefaults(agent) : promptModes);
+    // An explicit choice replaces the `extensions` value of the address. Without
+    // one, the default of the agent applies, and an empty default keeps the address.
+    if (extensions !== undefined) return withExtensions(address, extensions);
+    const preset = agentExtensionsDefault(agent);
+    return preset ? withExtensions(address, preset) : address;
+  };
   const server = agent => ({url: endpointFor(agent), ...credentials});
   const json = value => JSON.stringify(value, null, 2);
   const named = value => ({mcpServers: {[name]: value}});

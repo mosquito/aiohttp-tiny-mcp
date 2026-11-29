@@ -82,7 +82,18 @@ PARAMS_MODELS: Mapping[Operation, type[Params]] = MappingProxyType(
     }
 )
 
-NAME_HEADER_METHODS = frozenset({"tools/call", "resources/read", "prompts/get"})
+#: Each method that mirrors a field of its params in `Mcp-Name`, with that field.
+NAME_HEADER_FIELDS = MappingProxyType(
+    {
+        "tools/call": "name",
+        "resources/read": "uri",
+        "prompts/get": "name",
+        "tasks/get": "taskId",
+        "tasks/update": "taskId",
+        "tasks/cancel": "taskId",
+    }
+)
+NAME_HEADER_METHODS = frozenset(NAME_HEADER_FIELDS)
 
 
 @lru_cache(maxsize=1024)
@@ -222,7 +233,7 @@ class Adapter2026_07_28(Adapter):  # noqa: N801 -- revision date, greppable agai
         if name is None:
             raise Rejected(Failure(FailureKind.HEADER_MISMATCH, "missing Mcp-Name header"))
         params = pre.body.get("params") if isinstance(pre.body, dict) else None
-        key = "uri" if pre.method == "resources/read" else "name"
+        key = NAME_HEADER_FIELDS[pre.method]
         target = params.get(key) if isinstance(params, dict) else None
         try:
             decoded_name = decode_header(name)
@@ -388,7 +399,7 @@ class Adapter2026_07_28(Adapter):  # noqa: N801 -- revision date, greppable agai
                 else dict(spec.capabilities)
             )
             for name, spec in registry.extensions.items()
-            if spec.min_revision <= self.version
+            if spec.serves(self.version)
         }
         if extensions:
             caps["extensions"] = extensions

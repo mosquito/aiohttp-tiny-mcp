@@ -5,28 +5,12 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from enum import Enum
 from types import MappingProxyType
 from typing import Any
 
 from pydantic import BaseModel
 
-from .models import Implementation, Params
-
-
-class StringEnum(str, Enum):
-    """A string enum that formats as its value on every Python.
-
-    From 3.11 a plain `str, Enum` formats as `Class.MEMBER` where 3.10 gave
-    the value, so a name reaching a message or a wire field would change with
-    the interpreter.
-    """
-
-    def __str__(self) -> str:
-        return str(self.value)
-
-    def __format__(self, format_spec: str) -> str:
-        return format(str(self), format_spec)
+from .models import Implementation, Params, StringEnum
 
 
 class Operation(StringEnum):
@@ -235,6 +219,14 @@ class Rejected(Exception):
     def __init__(self, failure: Failure) -> None:
         super().__init__(failure.message)
         self.failure = failure
+
+
+def failure_text(error: BaseException) -> str:
+    """Give the text of a failure that goes to the client.
+
+    An exception that defines `__mcp_repr__` supplies the text.
+    """
+    return getattr(error, "__mcp_repr__", lambda: f"{type(error).__name__}: {error}")()
 
 
 class NeedInput(Exception):
