@@ -95,6 +95,7 @@ class Client(BaseClient):
         on_completion: CompletionProvider | None = None,
         on_notification: Callable[[Mapping[str, Any]], Any] | None = None,
         log_level: str | None = None,
+        extensions: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> None:
         super().__init__(
             adapter,
@@ -103,6 +104,7 @@ class Client(BaseClient):
             on_completion=on_completion,
             on_notification=on_notification,
             log_level=log_level,
+            extensions=extensions,
         )
         self.base_url = base_url
         self.session = session
