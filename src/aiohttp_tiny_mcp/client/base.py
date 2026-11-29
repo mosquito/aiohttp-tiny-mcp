@@ -37,6 +37,7 @@ from aiohttp_tiny_mcp.protocol.models import (
     SubscribeParams,
     ToolDef,
 )
+from aiohttp_tiny_mcp.protocol.selection import AdapterSet
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +52,9 @@ ASK_ROUNDS = 8
 
 ACKNOWLEDGED = "notifications/subscriptions/acknowledged"
 
+UNSUPPORTED_VERSION = -32022
+INVALID_REQUEST = -32600
+
 
 class ClientError(Exception):
     def __init__(self, code: int, message: str, data: Any = None) -> None:
@@ -59,10 +63,31 @@ class ClientError(Exception):
         self.data = data
 
 
+class TransportError(ClientError):
+    """The transport gave no MCP reply.
+
+    Over HTTP, `data["status"]` holds the status of a reply that is not JSON.
+    """
+
+
+def is_error(error: Any) -> bool:
+    """Return whether `error` is a JSON-RPC error object: a mapping with an integer code."""
+    return isinstance(error, Mapping) and type(error.get("code")) is int
+
+
+AdapterChoice = Adapter | AdapterSet | str | None
+"""How a client selects its protocol revision.
+
+An `Adapter` or a revision string selects one revision. An `AdapterSet`
+makes the client negotiate among the revisions of the set. `None` makes the
+client negotiate among all revisions that this package supports.
+"""
+
+
 class BaseClient(ABC):
     def __init__(
         self,
-        adapter: Adapter,
+        adapter: AdapterChoice = None,
         *,
         client_info: Implementation | None = None,
         on_ask: Elicitor | None = None,
@@ -70,7 +95,17 @@ class BaseClient(ABC):
         on_notification: Callable[[Mapping[str, Any]], Any] | None = None,
         log_level: str | None = None,
     ) -> None:
-        self.adapter = adapter
+        if isinstance(adapter, str):
+            adapter = AdapterSet.default().by_version[adapter]
+        #: The revisions to negotiate among. `None` when the caller selected one.
+        self.adapters: AdapterSet | None = None
+        if not isinstance(adapter, Adapter):
+            self.adapters = adapter if adapter is not None else AdapterSet.default()
+            # The first request of a negotiation is the probe of the newest revision.
+            adapter = (self.adapters.modern or self.adapters.handshake)[0]
+        self.adapter: Adapter = adapter
+        #: The revision in use after `initialize()`. `None` before that.
+        self.negotiated: str | None = None
         self.client_info = client_info or Implementation(
             name="aiohttp-tiny-mcp-client", version="0.1.0"
         )
@@ -216,10 +251,12 @@ class BaseClient(ABC):
                 break
             await self.incoming(frame)
         if body is None:
-            raise ClientError(-32000, f"{method} ended without a reply")
+            raise TransportError(-32000, f"{method} ended without a reply")
         if "error" in body:
             error = body["error"]
-            raise ClientError(error["code"], error["message"], error.get("data"))
+            if not is_error(error):
+                raise TransportError(-32000, f"{method} got a malformed JSON-RPC error")
+            raise ClientError(error["code"], str(error.get("message", "")), error.get("data"))
         return body["result"]
 
     async def notify(self, method: str, params: Params) -> None:
@@ -227,7 +264,23 @@ class BaseClient(ABC):
         envelope = {"jsonrpc": "2.0", "method": method, "params": params.wire()}
         await self.send_notification(envelope, method=method)
 
+    def forget_session(self) -> None:  # noqa: B027 -- optional for a transport
+        """Drop the session state of a revision that the client stops using."""
+
     async def initialize(self) -> dict[str, Any]:
+        """Open the connection. Negotiate the revision first if the caller selected none.
+
+        The negotiation runs one time. A later call uses the negotiated revision.
+        """
+        if self.adapters is not None and self.negotiated is None:
+            result = await negotiate(self, self.adapters)
+        else:
+            result = await self.handshake()
+        self.negotiated = self.adapter.version
+        return result
+
+    async def handshake(self) -> dict[str, Any]:
+        """Open the connection with the current adapter, without negotiation."""
         params = self.adapter.client_handshake_params(self.profile)
         result = await self.request(Operation.DESCRIBE, params)
         complete_method = self.adapter.method_for(Operation.HANDSHAKE_COMPLETE)
@@ -416,3 +469,139 @@ class BaseClient(ABC):
         params = CompleteParams(ref=CompleteRef(**ref), argument=CompleteArgument(**argument))
         result = await self.request(Operation.COMPLETE, params)
         return CompleteResult.model_validate(result)
+
+
+def supported_versions(error: ClientError, offered: str) -> list[str] | None:
+    """Return the revisions that a refusal of the `offered` revision names in `data.supported`.
+
+    A refusal of a revision has the code `-32022`. An older revision has no
+    such code: its refusal has the code `-32600` and holds `supported` together
+    with the offered revision in `requested`. The `supported` field of any
+    other error is not a list of revisions.
+    """
+    if not isinstance(error.data, Mapping):
+        return None
+    older = error.code == INVALID_REQUEST and error.data.get("requested") == offered
+    if error.code != UNSUPPORTED_VERSION and not older:
+        return None
+    supported = error.data.get("supported")
+    if not isinstance(supported, list) or not all(isinstance(v, str) for v in supported):
+        return None
+    return list(supported)
+
+
+def refuses_modern(error: ClientError) -> bool:
+    """Return whether `error` shows that the server does not serve the probed revision.
+
+    A JSON-RPC error and an HTTP 4xx reply without a JSON-RPC message are such
+    evidence. A reply that never arrived and an HTTP 5xx reply are not: they
+    propagate.
+    """
+    if not isinstance(error, TransportError):
+        return True
+    status = error.data.get("status") if isinstance(error.data, Mapping) else None
+    return isinstance(status, int) and 400 <= status < 500
+
+
+def evidence(error: ClientError) -> str:
+    """Describe a refusal for the log without the reply body, which can hold a credential."""
+    status = error.data.get("status") if isinstance(error.data, Mapping) else None
+    if isinstance(error, TransportError) and status is not None:
+        return f"HTTP {status}"
+    return f"JSON-RPC error {error.code}"
+
+
+def first_shared(known: Mapping[str, Adapter], named: Sequence[str] | None) -> str | None:
+    """Return the newest revision of `known` that `named` contains."""
+    return next((version for version in known if version in (named or ())), None)
+
+
+async def open_handshake(
+    client: BaseClient, handshake: Mapping[str, Adapter], named: Sequence[str] | None
+) -> dict[str, Any]:
+    """Run the `initialize` handshake on the newest revision that the server names.
+
+    Use the newest handshake revision when the server named none. If the server
+    refuses it and names another revision that this client has, try that one.
+    """
+    version = first_shared(handshake, named) or next(iter(handshake))
+    for attempt in range(2):
+        client.forget_session()
+        client.adapter = handshake[version]
+        try:
+            return await client.handshake()
+        except ClientError as refusal:
+            other = first_shared(handshake, supported_versions(refusal, version))
+            if other is None or other == version or attempt != 0:
+                raise
+            version = other
+    raise AssertionError("each round of the handshake returns or raises")
+
+
+async def negotiate(client: BaseClient, adapters: AdapterSet) -> dict[str, Any]:
+    """Select the adapter of `client` from what the server answers, and open the connection.
+
+    Probe the newest revision without a handshake first. That probe is the
+    first request of such a revision, thus a server that serves it pays no
+    added request. Fall back to the `initialize` handshake when the server
+    refuses the probe. The handshake uses the newest revision that the server
+    named in its refusal and that this client has.
+
+    An error that is not evidence about the revision propagates. The client
+    does not fall back after a connection error.
+    """
+    modern = {adapter.version: adapter for adapter in adapters.modern}
+    handshake = {adapter.version: adapter for adapter in adapters.handshake}
+    if not modern:
+        return await open_handshake(client, handshake, None)
+
+    version = next(iter(modern))
+    for attempt in range(2):
+        # A session id of a refused request must not go to the next request.
+        client.forget_session()
+        client.adapter = modern[version]
+        try:
+            result = await client.handshake()
+        except ClientError as refusal:
+            if not refuses_modern(refusal):
+                raise
+            named = supported_versions(refusal, version)
+            shared = first_shared(modern, named)
+            if refusal.code == UNSUPPORTED_VERSION and shared is not None and attempt == 0:
+                version = shared
+                continue
+            if not handshake or (named is not None and first_shared(handshake, named) is None):
+                # The server serves only revisions that this client does not have.
+                raise
+            log.warning("the server refused %s (%s), using a handshake", version, evidence(refusal))
+        else:
+            listed = result.get("supportedVersions") if isinstance(result, Mapping) else None
+            # A list that is not a list of strings names no revision.
+            well_formed = isinstance(listed, list) and all(isinstance(v, str) for v in listed)
+            named = list(listed) if well_formed else None
+            if named is not None and version in named:
+                return result
+            # The server answered the probe, but it does not list the probed revision.
+            shared = first_shared(modern, named)
+            if shared is not None and attempt == 0:
+                version = shared
+                continue
+            if not handshake or (named is not None and first_shared(handshake, named) is None):
+                raise ClientError(
+                    UNSUPPORTED_VERSION,
+                    "the server lists no protocol revision that this client supports",
+                    data={"supported": named or [], "requested": version},
+                )
+            log.warning("the server does not list %s, using a handshake", version)
+
+        try:
+            return await open_handshake(client, handshake, named)
+        except ClientError as refusal:
+            # This code from the handshake shows that the connection already
+            # uses a revision without a handshake. Probe that revision one time.
+            offered = client.adapter.version
+            shared = first_shared(modern, supported_versions(refusal, offered))
+            if refusal.code != UNSUPPORTED_VERSION or shared is None or attempt != 0:
+                raise
+            version = shared
+    raise AssertionError("each round of the negotiation returns or raises")

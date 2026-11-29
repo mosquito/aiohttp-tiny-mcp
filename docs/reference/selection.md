@@ -28,6 +28,8 @@ Executed once per POST.
 5. **The method is `initialize`** -- select the supported handshake revision
    requested in `params.protocolVersion`. For an unknown or malformed value,
    select the stable revision to negotiate a fallback or report the error.
+   The result names the requested revision only if the server serves it.
+   If not, it names the revision of the selected adapter.
 6. **Nothing states anything** -- `2025-03-26`, the revision that predates the
    header. Its absence is precisely what implies it.
 

@@ -6,15 +6,21 @@ import json
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, TypeGuard
 
 import aiohttp
 
-from aiohttp_tiny_mcp.protocol.adapter import Adapter
 from aiohttp_tiny_mcp.protocol.models import Implementation
 from aiohttp_tiny_mcp.transport.sse import read_sse
 
-from .base import BaseClient, ClientError, CompletionProvider, Elicitor
+from .base import (
+    AdapterChoice,
+    BaseClient,
+    CompletionProvider,
+    Elicitor,
+    TransportError,
+    is_error,
+)
 from .oauth import OAuth, OAuthError
 
 ANSWER_METHOD = "elicitation/create"
@@ -29,12 +35,26 @@ log = logging.getLogger(__name__)
 BODY_EXCERPT = 120
 
 
+def is_message(frame: Any) -> TypeGuard[dict[str, Any]]:
+    """Return whether `frame` is a JSON-RPC request, notification, result, or error.
+
+    An error can have a null `id`: the server refused the request before it read the id.
+    """
+    if not isinstance(frame, dict) or frame.get("jsonrpc") != "2.0":
+        return False
+    if isinstance(frame.get("method"), str):
+        return True
+    if "result" in frame:
+        return "id" in frame
+    return "id" in frame and is_error(frame.get("error"))
+
+
 async def frames(resp: aiohttp.ClientResponse) -> AsyncIterator[dict[str, Any]]:
     """Yield JSON or SSE messages immediately; waiting for EOF would deadlock pushed questions.
 
-    A reply that is not JSON is reported with its HTTP status, because that is what a
-    mistyped address, a proxy error page and a gateway timeout all look like. A JSON-RPC
-    error keeps its own path, whatever the status: it carries a code of its own.
+    A reply that is not a JSON-RPC message is reported with its HTTP status, because that
+    is what a mistyped address, a proxy error page and a gateway timeout all look like. A
+    JSON-RPC error keeps its own path, whatever the status: it carries a code of its own.
 
     The address is named without its query, which may carry a credential.
     """
@@ -45,22 +65,26 @@ async def frames(resp: aiohttp.ClientResponse) -> AsyncIterator[dict[str, Any]]:
         return
     raw = await resp.read()
     try:
-        yield json.loads(raw)
+        frame = json.loads(raw)
     except (ValueError, UnicodeDecodeError):
+        frame = None
+    if is_message(frame):
+        yield frame
+    else:
         excerpt = " ".join(raw[: BODY_EXCERPT * 2].decode("utf-8", "replace").split())
-        raise ClientError(
+        raise TransportError(
             -32000,
             f"{resp.status} {resp.reason} from {resp.url.with_query(None)} "
             f"is not an MCP reply: {excerpt[:BODY_EXCERPT] or 'no body'}",
             data={"status": resp.status},
-        ) from None
+        )
 
 
 class Client(BaseClient):
     def __init__(
         self,
         base_url: str,
-        adapter: Adapter,
+        adapter: AdapterChoice = None,
         *,
         client_info: Implementation | None = None,
         session: aiohttp.ClientSession | None = None,
@@ -161,6 +185,10 @@ class Client(BaseClient):
         in flight is an ordinary reply and is read as one.
         """
         return resp.status == 404 and self.session_id is not None
+
+    def forget_session(self) -> None:
+        """Drop the session id. A session of one revision must not go to another."""
+        self.session_id = None
 
     async def reopen(self) -> None:
         """Start over with initialize, which mints a session and restores the log level."""

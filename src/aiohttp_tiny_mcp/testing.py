@@ -78,7 +78,7 @@ def completing(completion: str | Mapping[str, Any] | None, *, model: str = "test
 async def connect(
     registry: Registry,
     *,
-    adapter: Adapter | str | None = None,
+    adapter: Adapter | AdapterSet | str | None = None,
     answers: Mapping[str, Any] | None = None,
     on_ask: Elicitor | None = None,
     completion: str | Mapping[str, Any] | None = None,
@@ -156,7 +156,7 @@ async def serving(
 async def over_http(
     registry: Registry,
     *,
-    adapter: Adapter | str | None = None,
+    adapter: Adapter | AdapterSet | str | None = None,
     answers: Mapping[str, Any] | None = None,
     on_ask: Elicitor | None = None,
     completion: str | Mapping[str, Any] | None = None,
@@ -186,12 +186,15 @@ async def over_http(
                 yield client
 
 
-def pick(adapter: Adapter | str | None) -> Adapter:
+def pick(adapter: Adapter | AdapterSet | str | None) -> Adapter | AdapterSet:
     """The adapter to speak, named or taken whole.
 
     Defaults to the newest revision, which is what a client that knows
-    nothing about this server would offer.
+    nothing about this server would offer. An `AdapterSet` makes the client
+    negotiate among the revisions of the set.
     """
+    if isinstance(adapter, AdapterSet):
+        return adapter
     known = AdapterSet.default()
     if adapter is None:
         return known.adapters[0]
