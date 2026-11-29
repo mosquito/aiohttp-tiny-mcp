@@ -289,11 +289,11 @@ checks. Scope checks do not hide tool definitions from the catalogue.
 
 ## Sending credentials
 
-Configure headers on the `aiohttp.ClientSession` passed to `Client`:
+Give the headers to `Client(headers=...)`:
 
 <!-- name: async test_auth_client; fixtures: serve -->
 ```python
-from aiohttp import ClientSession, encode_basic_auth
+from aiohttp import encode_basic_auth
 
 from aiohttp_tiny_mcp import Client, Registry, StaticBasicAuth
 from aiohttp_tiny_mcp.protocol.selection import AdapterSet
@@ -301,16 +301,17 @@ from aiohttp_tiny_mcp.protocol.selection import AdapterSet
 registry = Registry("reports", "1.0", auth=StaticBasicAuth(("alice", "example-password")))
 url = await serve(registry)
 headers = {"Authorization": encode_basic_auth("alice", "example-password")}
-async with ClientSession(headers=headers) as http:
-    adapter = AdapterSet.default().by_version["2026-07-28"]
-    async with Client(url, adapter, session=http) as client:
-        await client.initialize()
+adapter = AdapterSet.default().by_version["2026-07-28"]
+async with Client(url, adapter, headers=headers) as client:
+    await client.initialize()
 ```
 
 For Bearer authentication, use `{"Authorization": "Bearer <access-token>"}`.
-The client sends the configured headers on its HTTP requests. To obtain and
+The client sends these headers on each of its HTTP requests. They take
+precedence over the headers of an `aiohttp.ClientSession` that you pass in
+`session=`, and the protocol headers take precedence over them. To obtain and
 refresh OAuth tokens, pass an `OAuth` context through `Client(auth=...)`; see
-[Client OAuth](client-oauth.md). Static session headers do not refresh tokens.
+[Client OAuth](client-oauth.md). Static headers do not refresh tokens.
 
 ### Credential sources
 

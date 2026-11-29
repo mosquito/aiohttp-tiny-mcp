@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from typing import Any, TypeGuard
 
 import aiohttp
+from multidict import CIMultiDict, CIMultiDictProxy
 
 from aiohttp_tiny_mcp.protocol.models import Implementation
 from aiohttp_tiny_mcp.transport.sse import read_sse
@@ -88,6 +89,7 @@ class Client(BaseClient):
         *,
         client_info: Implementation | None = None,
         session: aiohttp.ClientSession | None = None,
+        headers: Mapping[str, str] | None = None,
         auth: OAuth | None = None,
         on_ask: Elicitor | None = None,
         on_completion: CompletionProvider | None = None,
@@ -105,6 +107,12 @@ class Client(BaseClient):
         self.base_url = base_url
         self.session = session
         self.owns_session = session is None
+        #: Headers that this client adds to each request, for example a credential.
+        #: They take precedence over the headers of the session. The protocol
+        #: headers take precedence over them.
+        self.request_headers = CIMultiDictProxy(CIMultiDict(headers or {}))
+        if auth is not None and "Authorization" in self.request_headers:
+            raise ValueError("OAuth cannot be combined with an Authorization header.")
         self.auth = auth
         if auth is not None:
             auth.check_endpoint(base_url)
@@ -170,13 +178,12 @@ class Client(BaseClient):
     def headers(
         self, method: str, name: str | None = None, params: Any = None, tool: Any = None
     ) -> dict[str, str]:
-        headers = {
-            **BASE_HEADERS,
-            **self.adapter.client_headers(method, name, params, tool),
-        }
+        headers = CIMultiDict(self.request_headers)
+        headers.update(BASE_HEADERS)
+        headers.update(self.adapter.client_headers(method, name, params, tool))
         if self.session_id is not None:
             headers["Mcp-Session-Id"] = self.session_id
-        return headers
+        return dict(headers)
 
     def lost_session(self, resp: aiohttp.ClientResponse) -> bool:
         """Whether the server no longer holds the session this request named.
