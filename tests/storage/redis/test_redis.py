@@ -1,11 +1,6 @@
-"""The bundled Redis backends, against the contracts in docs/deployment/stores.md.
+"""Test the Redis backends with two connections to one database.
 
-Skipped where no Redis answers. Two `RedisStorage` objects on one server stand
-in for two workers on two machines: separate connections, one database.
-
-    docker run -d -p 6379:6379 redis:7-alpine
-
-`REDIS_URL` names another server.
+Set `REDIS_URL` to use an existing server. Otherwise the tests start a Docker container.
 """
 
 from __future__ import annotations

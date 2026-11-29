@@ -1,13 +1,6 @@
-"""The bundled PostgreSQL backends, against the contracts in docs/deployment/stores.md.
+"""Test the PostgreSQL backends with two connections to one database.
 
-Skipped where no PostgreSQL answers. Two `PostgresStorage` objects on one
-server stand in for two workers on two machines: separate pools, one database.
-
-    docker run -d -p 5432:5432 -e POSTGRES_USER=mcp -e POSTGRES_PASSWORD=mcp \
-        -e POSTGRES_DB=mcp postgres:17-alpine
-
-`POSTGRES_URL` names another server. The tables are shared, so each test names
-its sessions and topics after itself.
+Set `POSTGRES_URL` to use an existing server. Otherwise the tests start a Docker container.
 """
 
 from __future__ import annotations

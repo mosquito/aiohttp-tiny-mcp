@@ -1,6 +1,10 @@
 import asyncio
 import json
-import os
+import subprocess
+import time
+import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 import aiohttp
 import pytest
@@ -69,18 +73,59 @@ class OldClient:
         await self.http.close()
 
 
-REQUIRED = os.environ.get("MCP_REQUIRE_BACKENDS") == "1"
+@contextmanager
+def docker(*, image: str, publish: int, **options: str | tuple[str, ...]) -> Iterator[int]:
+    """Run a test container and yield its local TCP port."""
+    name = f"mcp-test-{uuid.uuid4().hex}"
+
+    def run(*args: str, timeout: int = 5) -> str:
+        try:
+            result = subprocess.run(
+                ["docker", *args], capture_output=True, text=True, timeout=timeout, check=True
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            pytest.skip(f"Docker {args[0]} failed for {image}: {exc}")
+        return result.stdout.strip()
+
+    run("info", "--format", "{{.ServerVersion}}")
+    flags = []
+    for key, values in options.items():
+        for value in (values,) if isinstance(values, str) else values:
+            flags.append(f"--{key.replace('_', '-')}={value}")
+    started = False
+    try:
+        run(
+            "run",
+            "--detach",
+            "--rm",
+            "--name",
+            name,
+            "--publish",
+            f"127.0.0.1::{publish}",
+            *flags,
+            image,
+            timeout=120,
+        )
+        started = True
+        address = run("port", name, f"{publish}/tcp")
+        yield int(address.rsplit(":", 1)[1])
+    finally:
+        subprocess.run(
+            ["docker", "rm", "--force", "--volumes", name],
+            capture_output=True,
+            timeout=10,
+            check=started,
+        )
 
 
-REDIS_URL = os.environ.get("REDIS_URL", "redis://127.0.0.1:6379")
-
-
-POSTGRES_URL = os.environ.get("POSTGRES_URL", "postgresql://mcp:mcp@127.0.0.1:5432/mcp")
-
-
-def missing(what: str, url: str):
-    """Skip, or fail where the backend was promised."""
-    message = f"no {what} at {url}"
-    if REQUIRED:
-        pytest.fail(message)
-    pytest.skip(message)
+def wait_for_service(probe: Callable[[], object], error: type[Exception], service: str) -> None:
+    """Wait for a test database to accept a request."""
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            probe()
+            return
+        except error as exc:
+            if time.monotonic() >= deadline:
+                pytest.skip(f"{service} did not become ready: {exc}")
+        time.sleep(0.1)

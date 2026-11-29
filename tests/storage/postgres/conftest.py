@@ -6,7 +6,6 @@ from collections.abc import AsyncIterator
 import pytest
 
 from aiohttp_tiny_mcp.storage.postgres import PostgresHub, PostgresSessionStore, PostgresStorage
-from tests.helpers import POSTGRES_URL, missing
 
 
 @pytest.fixture
@@ -42,15 +41,3 @@ def store(storage) -> PostgresSessionStore:
 @pytest.fixture
 def hub(storage) -> PostgresHub:
     return PostgresHub(storage)
-
-
-@pytest.fixture
-def postgres_url(postgres_url_or_none) -> str:
-    """A reachable PostgreSQL, or a skipped test.
-
-        docker run -d -p 5432:5432 -e POSTGRES_USER=mcp -e POSTGRES_PASSWORD=mcp \
-            -e POSTGRES_DB=mcp postgres:17-alpine
-    """
-    if postgres_url_or_none is None:
-        missing("postgres", POSTGRES_URL)
-    return postgres_url_or_none
