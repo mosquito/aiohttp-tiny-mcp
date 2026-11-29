@@ -138,6 +138,10 @@ client to a server without a socket, for tests. It has no compatibility
 promise. An application that embeds a server connects `serve_stdio` and
 `StdioClient` itself.
 
+**Path safety for resource templates.** This package does not examine the
+value of a template variable. A handler that reads files keeps the path inside
+its directory itself. See [Resources](../guide/resources.md).
+
 ## What costs something
 
 Two, worth knowing before you rely on them.
