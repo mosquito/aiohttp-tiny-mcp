@@ -132,6 +132,15 @@ bounds it; the default is two minutes.
 `Registry` defaults to an in-memory session store and hub. With
 [shared backends](../deployment/stores.md), an interaction can span workers.
 
+## Telemetry
+
+This package does not include an OpenTelemetry integration, and that is not a
+gap. Attach telemetry with a [middleware](../guide/middlewares.md). A
+middleware runs around each call on every revision and every transport. It
+gets the operation, the target, the revision and the outcome of the call. See
+[Trace calls](../guide/middlewares.md#trace-calls) for an example that opens
+one span for each call.
+
 ## Client compatibility
 
 Client defaults depend on the installed version and configuration. Inspect the
