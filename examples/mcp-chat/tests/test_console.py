@@ -39,7 +39,12 @@ async def test_console_declares_query_fields_for_the_authentication_mode(
     assert endpoint["path"] == "/mcp"
     assert endpoint["description"]
     query = endpoint["query"]
-    fields = query["properties"]
+    # The console adds the options that each endpoint of the library reads
+    # after the fields of the application. This test checks the fields only.
+    options = {"resources", "prompts", "extensions"}
+    names = list(query["properties"])
+    assert set(names[len(names) - len(options) :]) == options
+    fields = {name: query["properties"][name] for name in names if name not in options}
     if authenticated:
         assert endpoint["auth"] == ["bearer", "query"]
         assert secret is not None
