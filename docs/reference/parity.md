@@ -133,6 +133,11 @@ server injects by type.
 installs a server. The application owns its entry point: it runs an aiohttp
 application or calls `run_stdio`.
 
+**A public in-process transport.** `aiohttp_tiny_mcp.testing` connects a
+client to a server without a socket, for tests. It has no compatibility
+promise. An application that embeds a server connects `serve_stdio` and
+`StdioClient` itself.
+
 ## What costs something
 
 Two, worth knowing before you rely on them.
