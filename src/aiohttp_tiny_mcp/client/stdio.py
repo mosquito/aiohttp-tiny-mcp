@@ -36,6 +36,7 @@ class StdioClient(BaseClient):
         on_completion: CompletionProvider | None = None,
         on_notification: Callable[[Mapping[str, Any]], Any] | None = None,
         log_level: str | None = None,
+        extensions: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> None:
         super().__init__(
             adapter,
@@ -44,6 +45,7 @@ class StdioClient(BaseClient):
             on_completion=on_completion,
             on_notification=on_notification,
             log_level=log_level,
+            extensions=extensions,
         )
         self.reader = reader
         self.writer = writer
@@ -80,6 +82,7 @@ class StdioClient(BaseClient):
         client_info: Implementation | None = None,
         on_ask: Elicitor | None = None,
         on_completion: CompletionProvider | None = None,
+        extensions: Mapping[str, Mapping[str, Any]] | None = None,
         limit: int = DEFAULT_STREAM_LIMIT,
     ) -> AsyncGenerator[StdioClient, None]:
         """Launch cmd with protocol pipes and inherit stderr.
@@ -99,6 +102,7 @@ class StdioClient(BaseClient):
                 client_info=client_info,
                 on_ask=on_ask,
                 on_completion=on_completion,
+                extensions=extensions,
             )
         finally:
             process.terminate()

@@ -94,6 +94,7 @@ class BaseClient(ABC):
         on_completion: CompletionProvider | None = None,
         on_notification: Callable[[Mapping[str, Any]], Any] | None = None,
         log_level: str | None = None,
+        extensions: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> None:
         if isinstance(adapter, str):
             adapter = AdapterSet.default().by_version[adapter]
@@ -115,6 +116,11 @@ class BaseClient(ABC):
         #: `sampling` capability, so the server does not ask for one.
         self.on_completion = on_completion
         self.on_notification = on_notification
+        #: The extensions that this client declares, each with its settings.
+        #: A revision without native extensions does not send them.
+        self.extensions: Mapping[str, Mapping[str, Any]] = {
+            name: dict(settings) for name, settings in (extensions or {}).items()
+        }
         self.next_id_counter = 0
         self.tool_definitions: dict[str, ToolDef] = {}
         self.accepted: Mapping[str, Any] = {}
@@ -127,6 +133,8 @@ class BaseClient(ABC):
             found["elicitation"] = {}
         if self.on_completion is not None:
             found["sampling"] = {}
+        if self.extensions and self.adapter.supports_extensions:
+            found["extensions"] = {name: dict(item) for name, item in self.extensions.items()}
         return found
 
     def answerer(self, method: Any) -> Callable[[InputRequest], Awaitable[Any]] | None:

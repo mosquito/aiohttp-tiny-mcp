@@ -50,6 +50,8 @@ async with connect(registry, adapter="2026-07-28") as client:
 ```
 
 `extension.method("catalog/lookup", lookup)` is the equivalent direct call.
+A client states the extensions that it supports with
+[`Client(extensions=...)`](client.md#declaring-extensions).
 Register dependency providers before installing the extension. Installation
 rejects duplicate identifiers, conflicting methods or resources, missing
 providers, and attempts to replace base protocol methods. It checks all

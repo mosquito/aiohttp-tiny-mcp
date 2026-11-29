@@ -248,6 +248,50 @@ See [Model completions](asking.md#completions-asking-the-clients-model).
 `headers` adds headers to each request, for example a credential. See
 [Sending credentials](auth.md#sending-credentials).
 
+### Declaring extensions
+
+`extensions` names the extensions that the client supports, each with its
+settings. An empty mapping means no settings. On `2026-07-28` the client sends
+the declaration with each request. On the older revisions, which have no
+native extensions, the client sends nothing about them. The application code
+is the same for each negotiated revision.
+
+<!-- name: async test_client_extensions -->
+```python
+import json
+
+from pydantic import BaseModel
+
+from aiohttp_tiny_mcp import Client, Exchange, Registry
+from aiohttp_tiny_mcp.testing import serving
+
+
+class Nothing(BaseModel):
+    pass
+
+
+registry = Registry("demo", "1.0")
+
+
+@registry.tool
+async def declared(args: Nothing, ex: Exchange) -> str:
+    """Return the extensions that the client declared."""
+    return json.dumps(ex.call.client.capabilities.get("extensions", {}))
+
+
+async with serving(registry) as url:
+    async with Client(url, extensions={"io.modelcontextprotocol/skills": {}}) as client:
+        await client.initialize()
+        assert client.negotiated == "2026-07-28"
+        result = await client.call_tool("declared", {})
+        assert json.loads(result.content[0].text) == {"io.modelcontextprotocol/skills": {}}
+```
+
+The declaration states what the client supports. It does not check what the
+server declares: read `capabilities.extensions` from the result of
+`initialize()` before you call a method of an extension. `StdioClient` takes
+the same argument.
+
 ## Calls
 
 <!-- name: async test_client_calls; fixtures: serve -->
