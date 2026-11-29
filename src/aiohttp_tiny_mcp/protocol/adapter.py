@@ -343,13 +343,20 @@ class Adapter(ABC):
     def build_tool(self, spec: ToolSpec) -> ToolDef | None:
         """Project `spec` onto this revision. `describe_tool` caches the result."""
 
-    def describe_resource(self, spec: ResourceSpec) -> ResourceDef | ResourceTemplateDef | None:
-        """Project extension resources onto the URI understood by this revision."""
-        if spec.legacy_only and self.supports_extensions:
+    def describe_resource(
+        self, spec: ResourceSpec, *, core: bool = False
+    ) -> ResourceDef | ResourceTemplateDef | None:
+        """Project extension resources onto the URI understood by this revision.
+
+        `core` selects the resource form of an extension on a revision that has
+        native extensions. A revision without native extensions always uses it.
+        """
+        core = core or not self.supports_extensions
+        if spec.legacy_only and not core:
             return None
-        if spec.definition is not None and spec.legacy_uri and not self.supports_extensions:
+        if spec.definition is not None and spec.legacy_uri and core:
             return spec.definition.model_copy(update={"uri": spec.legacy_uri})
-        if spec.template is not None and spec.legacy_uri and not self.supports_extensions:
+        if spec.template is not None and spec.legacy_uri and core:
             return spec.template.model_copy(update={"uri_template": spec.legacy_uri})
         return spec.definition if spec.definition is not None else spec.template
 

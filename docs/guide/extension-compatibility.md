@@ -29,6 +29,67 @@ custom method remain unavailable. Registering an extension does not change that
 revision's method map. The resource mapping does not advertise or enable native
 Tasks, Apps, or other optional capabilities.
 
+## Select the form on `2026-07-28`
+
+A connection on MCP `2026-07-28` gets the native form by default. Add
+`extensions=core` to the MCP endpoint URL to get the resource form on that
+revision too. The catalogue is then the same as on an older revision.
+
+| Endpoint query | Form on `2026-07-28` |
+| --- | --- |
+| No `extensions` parameter | Native extension methods and declared URIs |
+| `?extensions=native` | Native extension methods and declared URIs |
+| `?extensions=core` | The manifest, method routes, and `mcp-extensions://` addresses |
+
+<!-- name: async test_extensions_core -->
+```python
+import json
+
+from pydantic import BaseModel
+
+from aiohttp_tiny_mcp import Client, Extension, Registry
+from aiohttp_tiny_mcp.protocol.selection import AdapterSet
+from aiohttp_tiny_mcp.testing import serving
+
+
+class Nothing(BaseModel):
+    pass
+
+
+extension = Extension("example.org/manual")
+
+
+@extension.resource("manual://start.md", mime_type="text/markdown")
+async def start(args: Nothing) -> str:
+    return "# Start\n"
+
+
+registry = Registry("manual", "1.0")
+registry.extension(extension)
+adapter = AdapterSet.default().by_version["2026-07-28"]
+prefix = "mcp-extensions://example.org/manual/"
+
+async with serving(registry) as url:
+    async with Client(url + "?extensions=core", adapter) as client:
+        listed = {resource.uri for resource in await client.list_resources()}
+        assert listed == {prefix + "manifest.json", prefix + "start.md"}
+        manifest = await client.read_resource(prefix + "manifest.json")
+        assert json.loads(manifest.contents[0].text)["resources"] == [prefix + "start.md"]
+        declared = await client.read_resource("manual://start.md")
+        assert declared.contents[0].text == "# Start\n"
+```
+
+The declared URIs stay readable with `extensions=core`, but the catalogue does
+not list them. The server still declares the extension in `server/discover`,
+and the native methods still answer. The cache hints of the registry apply
+without change.
+
+An unknown value returns HTTP 400. The parameter changes nothing on an older
+revision, which always gets the resource form. Combine it with `resources=tool`
+to find and read the same addresses through the
+[resource tools](resources.md#access-through-tools). Over stdio, pass
+`extensions="core"` to [the launch function](../deployment/transports.md#stdio).
+
 ## Discover the complete interface
 
 Call `resources/list` and `resources/templates/list`. Follow each listing's

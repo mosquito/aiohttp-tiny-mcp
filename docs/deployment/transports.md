@@ -311,8 +311,10 @@ Use `run_stdio(registry, resources="tool")` for clients that read data through
 [resource tools](../guide/resources.md#access-through-tools). For clients with
 native resources but no native prompts, use `run_stdio(registry, prompts="resource")`
 to add [prompt addresses](../guide/prompts.md#clients-without-native-prompts)
-to the native resource catalogue. `serve_stdio()` accepts the same keywords.
-Omit either keyword, or pass `None` or `"native"`, for its native mode.
+to the native resource catalogue. Use `run_stdio(registry, extensions="core")`
+to publish [extensions as resources](../guide/extension-compatibility.md#select-the-form-on-2026-07-28)
+on `2026-07-28`. `serve_stdio()` accepts the same keywords.
+Omit a keyword, or pass `None` or `"native"`, for its native mode.
 
 The tool catalogue includes prompt addresses. With `resources="tool"`, use
 that catalogue to find and read prompts. `Registry(resource_tools=False)`
