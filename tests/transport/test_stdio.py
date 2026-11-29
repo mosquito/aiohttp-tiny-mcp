@@ -105,7 +105,7 @@ asyncio.run(run_stdio(registry, resources={resources!r}, prompts={prompts!r}))
                 assert templates == []
 
 
-@pytest.mark.parametrize("option", ["resources", "prompts"])
+@pytest.mark.parametrize("option", ["resources", "prompts", "extensions"])
 async def test_serve_stdio_rejects_an_unknown_mode(option):
     with pytest.raises(ValueError, match=option):
         await serve_stdio(Registry("test", "1"), feed(), lambda reply: None, **{option: "unknown"})

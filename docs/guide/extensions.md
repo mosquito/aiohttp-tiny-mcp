@@ -122,6 +122,9 @@ The manifest lists the extension identifier, settings, method names, and legacy
 resource URIs. `resourceTemplates` lists templates, and `methodResources` maps
 all methods to resource routes and parameter schemas. On `2026-07-28`,
 resources use their declared URIs; legacy manifests and method routes are hidden.
+A connection that adds `extensions=core` to the endpoint URL gets them on that
+revision too. See
+[Select the form on `2026-07-28`](extension-compatibility.md#select-the-form-on-2026-07-28).
 `manifest.json` is reserved within the legacy prefix.
 
 ## Invoke methods on older revisions

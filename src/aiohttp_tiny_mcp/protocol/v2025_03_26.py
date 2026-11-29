@@ -62,8 +62,8 @@ class Adapter2025_03_26(Adapter2025_06_18):  # noqa: N801 -- revision date, grep
         info = described.server_info.model_copy(update={"title": None})
         return described.model_copy(update={"server_info": info})
 
-    def describe_resource(self, spec: Any) -> Any:
-        definition = super().describe_resource(spec)
+    def describe_resource(self, spec: Any, *, core: bool = False) -> Any:
+        definition = super().describe_resource(spec, core=core)
         return None if definition is None else definition.model_copy(update={"title": None})
 
     def describe_prompt(self, spec: Any) -> Any:

@@ -17,7 +17,7 @@ from aiohttp_tiny_mcp.storage.sessions import SUBSCRIPTIONS_KEY, Session
 
 from .exchange import Exchange
 from .resource_auth import allowed_resource
-from .resource_tools import resource_capabilities, resource_modes
+from .resource_tools import extensions_as_core, resource_capabilities, resource_modes
 
 SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId"
 LIST_CHANGES = {
@@ -117,10 +117,11 @@ async def listen(ex: Exchange) -> EmptyResult:
         if requested.get(field) and caps.get(capability, {}).get("listChanged"):
             accepted[field] = True
     if caps.get("resources", {}).get("subscribe"):
+        core = extensions_as_core(ex.request)
         uris = [
             uri
             for uri in wanted.resource_subscriptions
-            if allowed_resource(ex.registry, ex.adapter, uri, ex.principal)
+            if allowed_resource(ex.registry, ex.adapter, uri, ex.principal, core=core)
         ]
         if uris:
             accepted["resourceSubscriptions"] = list(dict.fromkeys(uris))

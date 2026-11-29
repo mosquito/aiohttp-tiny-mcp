@@ -45,6 +45,18 @@ def resource_modes(registry: Registry, request: RequestLike) -> frozenset[str]:
     return modes
 
 
+def extensions_as_core(request: RequestLike) -> bool:
+    """Tell if the connection asks for extensions in the form of core features."""
+    if not isinstance(request, web.Request):
+        from .stdio import StdioRequest
+
+        return isinstance(request, StdioRequest) and request.extensions_as_core
+    modes = frozenset(request.query.getall("extensions", ["native"]))
+    if not modes <= {"native", "core"}:
+        raise web.HTTPBadRequest(text="extensions must be native or core")
+    return "core" in modes
+
+
 def resource_capabilities(
     registry: Registry, adapter: Adapter, modes: frozenset[str]
 ) -> dict[str, Any]:
@@ -172,19 +184,22 @@ async def mcp_resources_list(args: ResourceListArguments, ex: Exchange) -> CallT
     from .dispatcher import Dispatcher
 
     entries: list[tuple[str, ResourceDef | ResourceTemplateDef]] = []
+    core = extensions_as_core(ex.request)
     query = (args.query or "").casefold()
     if args.templates is not True:
         entries.extend(
             (f"resource:{definition.uri}", definition)
             for spec in ex.registry.resources_fixed.values()
-            if isinstance(definition := ex.adapter.describe_resource(spec), ResourceDef)
+            if isinstance(definition := ex.adapter.describe_resource(spec, core=core), ResourceDef)
             and query in definition.uri.casefold()
         )
     if args.templates is not False:
         entries.extend(
             (f"template:{definition.uri_template}", definition)
             for spec in ex.registry.resources_templated
-            if isinstance(definition := ex.adapter.describe_resource(spec), ResourceTemplateDef)
+            if isinstance(
+                definition := ex.adapter.describe_resource(spec, core=core), ResourceTemplateDef
+            )
             and query in definition.uri_template.casefold()
         )
         entries.extend(

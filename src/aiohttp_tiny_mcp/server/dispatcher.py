@@ -58,6 +58,7 @@ from .request_state import RequestStates, protect_request_state, restore_request
 from .resource_auth import resource_refusal, visible_resource
 from .resource_tools import (
     PROMPT_SCHEME,
+    extensions_as_core,
     prompt_address,
     prompt_addresses,
     prompts_as_resources,
@@ -313,7 +314,9 @@ class Dispatcher:
                 "resources/subscribe needs the session the handshake issued",
             )
         if wanted:
-            spec = visible_resource(self.registry, ex.adapter, uri)
+            spec = visible_resource(
+                self.registry, ex.adapter, uri, core=extensions_as_core(ex.request)
+            )
             if spec is None:
                 return Failure(FailureKind.RESOURCE_NOT_FOUND, f"no resource matches {uri}")
             if (refused := resource_refusal(spec, ex.principal)) is not None:
@@ -325,6 +328,12 @@ class Dispatcher:
         result = ex.adapter.describe_server(self.registry, ex.call)
         modes = resource_modes(self.registry, ex.request)
         caps = resource_capabilities(self.registry, ex.adapter, modes)
+        if (
+            "native" in modes
+            and extensions_as_core(ex.request)
+            and any(spec.legacy_only for spec in self.registry.resources_fixed.values())
+        ):
+            caps.setdefault("resources", {"listChanged": True, "subscribe": True})
         if (
             "native" in modes
             and self.registry.prompts
@@ -400,10 +409,11 @@ class Dispatcher:
         return Value(result=CallToolResult.of(value))
 
     async def list_resources(self, ex: Exchange, *, params: ListParams | None = None) -> Outcome:
+        core = extensions_as_core(ex.request)
         defs: list[ResourceDef] = [
             d
             for spec in self.registry.resources_fixed.values()
-            if isinstance(d := ex.adapter.describe_resource(spec), ResourceDef)
+            if isinstance(d := ex.adapter.describe_resource(spec, core=core), ResourceDef)
         ]
         defs.sort(key=lambda item: item.uri)
         found = self.paged(ex, defs, lambda item: item.uri, params)
@@ -415,10 +425,11 @@ class Dispatcher:
     async def list_resource_templates(
         self, ex: Exchange, *, params: ListParams | None = None
     ) -> Outcome:
+        core = extensions_as_core(ex.request)
         defs: list[ResourceTemplateDef] = [
             d
             for spec in self.registry.resources_templated
-            if isinstance(d := ex.adapter.describe_resource(spec), ResourceTemplateDef)
+            if isinstance(d := ex.adapter.describe_resource(spec, core=core), ResourceTemplateDef)
         ]
         if prompts_as_resources(self.registry, ex.request):
             defs.extend(prompt_addresses(self.registry, ex.adapter))
@@ -454,7 +465,10 @@ class Dispatcher:
         if found is None:
             return Failure(FailureKind.RESOURCE_NOT_FOUND, f"resource not found: {uri}")
         spec, variables = found
-        if visible_resource(self.registry, ex.adapter, uri) is None:
+        if (
+            visible_resource(self.registry, ex.adapter, uri, core=extensions_as_core(ex.request))
+            is None
+        ):
             return Failure(FailureKind.RESOURCE_NOT_FOUND, f"resource not found: {uri}")
         if (refused := resource_refusal(spec, ex.principal)) is not None:
             return Failure(FailureKind.ACCESS_DENIED, refused)
@@ -520,7 +534,9 @@ class Dispatcher:
     async def complete(self, ex: Exchange) -> Outcome:
         if isinstance(ex.call.params, CompleteParams) and ex.call.params.ref.type == "ref/resource":
             uri = ex.call.params.ref.uri or ""
-            spec = visible_resource(self.registry, ex.adapter, uri, template=True)
+            spec = visible_resource(
+                self.registry, ex.adapter, uri, template=True, core=extensions_as_core(ex.request)
+            )
             if spec is not None:
                 if (refused := resource_refusal(spec, ex.principal)) is not None:
                     return Failure(FailureKind.ACCESS_DENIED, refused)

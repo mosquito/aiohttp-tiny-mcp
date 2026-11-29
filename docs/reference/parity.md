@@ -64,7 +64,9 @@ method. The fallback is `ttlMs: 0` with `cacheScope: "private"`. See
 **Extension methods.** Older clients can list and read extension files and a
 manifest under `mcp-extensions://{name}/...`. Every registered method, including methods that change state,
 runs through a `resources/read` route. Native extension capabilities and custom
-JSON-RPC methods remain unavailable on these revisions. See [Extension compatibility through resources](../guide/extension-compatibility.md).
+JSON-RPC methods remain unavailable on these revisions. A connection on
+`2026-07-28` gets the same resources when its endpoint URL has
+`extensions=core`. See [Extension compatibility through resources](../guide/extension-compatibility.md).
 
 ## Where this package is stricter
 

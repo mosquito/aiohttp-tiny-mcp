@@ -155,6 +155,9 @@ With `resources=tool`, all supported revisions can list and read registered
 This covers snapshot files and files at fixed addresses whose contents change.
 For a live catalogue backed by a URI template, the tools list the template.
 On `2026-07-28`, call `skills/list` to discover the concrete skill addresses.
+A client that has only the tools can add `extensions=core` to the endpoint URL.
+The tools then list the `skills/list` resource, and a read of it returns the
+skill addresses.
 
 ## Changing the catalog
 
