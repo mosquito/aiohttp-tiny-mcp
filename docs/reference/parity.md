@@ -129,6 +129,10 @@ pydantic model. The model is the contract that the adapters project onto each
 revision, and it keeps the arguments apart from the dependencies that the
 server injects by type.
 
+**A command-line interface.** This package has no command that runs or
+installs a server. The application owns its entry point: it runs an aiohttp
+application or calls `run_stdio`.
+
 ## What costs something
 
 Two, worth knowing before you rely on them.
