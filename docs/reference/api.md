@@ -27,8 +27,8 @@
    :members: from_directory
 ```
 
-See [Extensions and skills](../guide/extensions.md) for registration and legacy
-resource URIs. Loading directories requires `aiohttp-tiny-mcp[skills]`.
+See [Extensions and skills](../guide/extensions.md) for registration, resources
+and tools. Loading directories requires `aiohttp-tiny-mcp[skills]`.
 
 ## Serving it
 

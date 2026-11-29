@@ -174,7 +174,7 @@ async def test_a_malformed_resource_uri_is_refused_at_registration(uri, fault):
         "file://docs/{+path}",
         "x://{a}-{b}",
         "file://Stra\u00dfe/{name}",
-        "mcp-extensions://ext/method?params={params}",
+        "search://example/find?query={query}",
     ],
 )
 async def test_a_usable_resource_uri_still_registers(uri):

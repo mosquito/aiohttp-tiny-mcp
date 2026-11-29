@@ -22,8 +22,10 @@ This page is that claim, stated precisely.
 | Cache hints on results | per resource and per method | no | no | no | no |
 | Batching | no | no | no | yes | no |
 | Header mirroring | yes | no | no | no | no |
-| Extension methods and discovery | yes | resources only | resources only | resources only | resources only |
-| Skill files | `skill://...` | `mcp-extensions://io.modelcontextprotocol/skills/...` | same | same | same |
+| Extension methods | yes | yes | yes | yes | yes |
+| Extension discovery | `server/discover` | no | no | no | no |
+| **Extension tools** | by declaration | always | always | always | always |
+| Skill files | `skill://...` | same | same | same | same |
 
 Rows in bold are the ones where the mechanism differs but the application code
 does not. Everything else is either present everywhere or a property of the
@@ -61,12 +63,12 @@ declares them with `cache_ttl` and `cache_scope`, and
 method. The fallback is `ttlMs: 0` with `cacheScope: "private"`. See
 [Cache hints](../guide/caching.md) for examples and precedence.
 
-**Extension methods.** Older clients can list and read extension files and a
-manifest under `mcp-extensions://{name}/...`. Every registered method, including methods that change state,
-runs through a `resources/read` route. Native extension capabilities and custom
-JSON-RPC methods remain unavailable on these revisions. A connection on
-`2026-07-28` gets the same resources when its endpoint URL has
-`extensions=core`. See [Extension compatibility through resources](../guide/extension-compatibility.md).
+**Extension discovery.** A method of an extension is callable by its name on
+every revision, and its resources keep their declared addresses. Only
+`2026-07-28` declares an extension, in `server/discover`; a client of an older
+revision learns the method names from the documentation of the server. A host
+with a model gets the tools that the extension declares. See
+[Extensions for each client](../guide/extension-compatibility.md).
 
 ## Where this package is stricter
 
@@ -184,7 +186,8 @@ probes `2026-07-28` with `server/discover`, and it falls back to the
 `client.negotiated` names the result.
 See [Automatic revision](../guide/client.md#automatic-revision).
 
-For Skills, both the protocol revision and the extension declaration matter.
-On `2026-07-28`, check `capabilities.extensions` before calling `skills/list`
-or `skills/get`. On older revisions, use the resource fallback. A client that
-can read a skill file does not necessarily support automatic skill loading.
+For Skills, a client of each revision can read `skills://list` and the
+`skill://` resources. `skills/list` and `skills/get` are callable by name on
+each revision too. Only `2026-07-28` declares the extension, in
+`capabilities.extensions`. A client that can read a skill file does not
+necessarily support automatic skill loading.

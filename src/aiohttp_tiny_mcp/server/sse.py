@@ -47,7 +47,7 @@ from .exchange import Exchange, is_reply, relay_reply
 from .http import Endpoint
 from .registry import Registry
 from .resource_auth import allowed_resource
-from .resource_tools import NATIVE, resource_capabilities, resource_modes
+from .resource_tools import check_options, request_capabilities
 from .subscriptions import relays, wanted
 from .tasks import stop
 
@@ -112,7 +112,7 @@ class SseEndpoint:
 
     async def listen(self, request: web.Request) -> web.StreamResponse:
         """Open a stream and send its POST address."""
-        modes = resource_modes(self.registry, request)
+        check_options(self.registry, request)
         try:
             self.origins.check_origin(request)
             principal = await self.origins.verified(request)
@@ -135,15 +135,14 @@ class SseEndpoint:
         query = [("session_id", session_id)]
         if self.registry.resource_tools:
             query.extend(("resources", mode) for mode in request.query.getall("resources", []))
-            if "resource" in request.query.getall("prompts", ()):
-                query.append(("prompts", "resource"))
+            query.extend(("prompts", mode) for mode in request.query.getall("prompts", []))
         await self.write(response, "endpoint", str(URL(posting).with_query(query)))
 
         try:
             await self.relay_until_disconnect(
                 request,
                 self.relay(response, events),
-                self.relay_shared(response, shared, session_id, principal=principal, modes=modes),
+                self.relay_shared(response, shared, session_id, request, principal=principal),
             )
         finally:
             await hub.delete(where)
@@ -184,9 +183,9 @@ class SseEndpoint:
         response: SSEResponse,
         events: Subscription,
         session_id: str,
+        request: web.Request,
         *,
         principal: Principal | None = None,
-        modes: frozenset[str] = NATIVE,
     ) -> None:
         """Write the list changes, resource updates and broadcasts this session wants.
 
@@ -204,7 +203,7 @@ class SseEndpoint:
             adapter = self.adapters.resolve_version(stored_version(record) or VERSION)
             session = Session(store, session_id, record, self.registry.session_ttl_seconds)
             accepted = wanted(
-                resource_capabilities(self.registry, adapter, modes),
+                request_capabilities(self.registry, adapter, request),
                 session,
                 self.registry.broadcasts,
             )
@@ -234,7 +233,7 @@ class SseEndpoint:
         The work retains request data, but not middleware resource lifetimes. Use
         handler-scoped providers for resources that require cleanup.
         """
-        resource_modes(self.registry, request)
+        check_options(self.registry, request)
         try:
             self.origins.check_origin(request)
             principal = await self.origins.verified(request)

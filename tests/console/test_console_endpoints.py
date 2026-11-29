@@ -57,7 +57,8 @@ def test_declarations_preserve_query_fields_and_inline_enum_refs() -> None:
     assert query["properties"]["tags"]["items"]["enum"] == ["red", "blue"]
     assert query["properties"]["ratio"]["default"] is None
     assert "$ref" not in json.dumps(query)
-    assert metadata[1]["query"] == {"type": "object", "properties": {}}
+    assert list(metadata[1]["query"]["properties"]) == ["resources", "prompts", "extensions"]
+    assert "required" not in metadata[1]["query"]
     assert metadata[0]["auth"] is None
     assert metadata[1]["auth"] is None
 
@@ -201,3 +202,62 @@ def test_invalid_authentication_declarations_are_rejected(auth: Any) -> None:
 def test_declared_oauth_requires_client_configuration() -> None:
     with pytest.raises(ValueError, match="oauth_client_id"):
         Console(endpoints=[ConsoleEndpoint("/mcp", "Tools", auth=("oauth",))])
+
+
+def test_the_built_in_options_come_after_the_declared_fields() -> None:
+    query = ConsoleEndpoint("/mcp", "Tenant tools", Query).definition()["query"]
+    assert list(query["properties"]) == [
+        "tenant",
+        "region",
+        "page-size",
+        "active",
+        "tags",
+        "ratio",
+        "resources",
+        "prompts",
+        "extensions",
+    ]
+    assert query["required"] == ["tenant"]
+    assert query["properties"]["resources"]["type"] == "string"
+    assert query["properties"]["resources"]["enum"] == ["native", "tool"]
+    assert query["properties"]["prompts"]["enum"] == ["native", "resource", "tool"]
+    assert query["properties"]["extensions"]["enum"] == ["native", "core"]
+    for name in ("resources", "prompts", "extensions"):
+        option = query["properties"][name]
+        assert option["description"]
+        # An option without a value is omitted from the URL.
+        assert "default" not in option
+        assert name not in query["required"]
+
+
+def test_an_undeclared_endpoint_gets_the_built_in_options() -> None:
+    options = json.loads(Console("/mcp").substitutions("/console")["ENDPOINT_OPTIONS"])
+    assert options["type"] == "object"
+    assert list(options["properties"]) == ["resources", "prompts", "extensions"]
+    without = json.loads(
+        Console("/mcp", resource_tools=False).substitutions("/console")["ENDPOINT_OPTIONS"]
+    )
+    assert list(without["properties"]) == ["extensions"]
+
+
+def test_a_declared_field_replaces_the_built_in_option_with_its_name() -> None:
+    class Own(BaseModel):
+        extensions: Literal["core"] = Field(default="core", description="Always core here")
+        team: str = "ops"
+
+    query = ConsoleEndpoint("/mcp", "Team tools", Own).definition()["query"]
+    assert list(query["properties"]) == ["extensions", "team", "resources", "prompts"]
+    assert query["properties"]["extensions"]["description"] == "Always core here"
+
+
+def test_a_console_without_resource_tools_shows_only_the_extensions_option() -> None:
+    configured = Console(endpoints=[ConsoleEndpoint("/mcp", "Tools")], resource_tools=False)
+    query = configured.endpoint_definitions[0]["query"]
+    assert list(query["properties"]) == ["extensions"]
+
+
+def test_each_definition_gets_its_own_copy_of_the_options() -> None:
+    first = ConsoleEndpoint("/a", "A").definition()["query"]["properties"]
+    second = ConsoleEndpoint("/b", "B").definition()["query"]["properties"]
+    first["extensions"]["description"] = "changed"
+    assert second["extensions"]["description"] != "changed"

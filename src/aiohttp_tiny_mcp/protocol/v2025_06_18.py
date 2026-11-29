@@ -28,8 +28,8 @@ class Adapter2025_06_18(Adapter2025_11_25):  # noqa: N801 -- revision date, grep
         definition = super().build_tool(spec)
         return None if definition is None else definition.model_copy(update=self.WITHOUT_ICONS)
 
-    def describe_resource(self, spec: Any, *, core: bool = False) -> Any:
-        definition = super().describe_resource(spec, core=core)
+    def describe_resource(self, spec: Any) -> Any:
+        definition = super().describe_resource(spec)
         return None if definition is None else definition.model_copy(update=self.WITHOUT_ICONS)
 
     def describe_prompt(self, spec: Any) -> Any:

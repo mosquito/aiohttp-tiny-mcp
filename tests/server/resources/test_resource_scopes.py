@@ -165,7 +165,7 @@ async def test_http_sse_resource_scope_denial_is_a_protocol_error():
 
 @pytest.mark.parametrize("version", ["2025-11-25", "2026-07-28"])
 @pytest.mark.parametrize("templated", [False, True])
-async def test_extension_resource_scope_applies_to_revision_uri(version: str, templated: bool):
+async def test_extension_resource_scope_applies_on_each_revision(version: str, templated: bool):
     registry, calls = registry_with_resources()
     extension = Extension("example/files")
 
@@ -184,42 +184,13 @@ async def test_extension_resource_scope_applies_to_revision_uri(version: str, te
     )
     registry.extension(extension)
     suffix = "42" if templated else "fixed"
-    uri = (
-        f"secret://{suffix}"
-        if version == "2026-07-28"
-        else f"mcp-extensions://example/files/{suffix}"
-    )
+    uri = f"secret://{suffix}"
     async with over_http(
         registry, adapter=version, headers={"Authorization": "Bearer test-token"}
     ) as client:
         with pytest.raises(ClientError, match="secret:read") as denied:
             await client.read_resource(uri)
         assert denied.value.code == -32003
-    assert calls == []
-
-
-@pytest.mark.parametrize("version", ["2025-11-25", "2026-07-28"])
-@pytest.mark.parametrize("authorized", [False, True])
-async def test_hidden_extension_template_completion_does_not_run_dependencies(
-    version: str, authorized: bool
-):
-    registry, calls = registry_with_resources({"secret:read"} if authorized else ())
-    extension = Extension("example/files")
-
-    @extension.resource("secret://{id}", scopes={"secret:read"})
-    async def content(args: Entry) -> str:
-        return str(args.id)
-
-    registry.extension(extension)
-    hidden = "mcp-extensions://example/files/{id}" if version == "2026-07-28" else "secret://{id}"
-    async with over_http(
-        registry, adapter=version, headers={"Authorization": "Bearer test-token"}
-    ) as client:
-        with pytest.raises(ClientError, match="resource not found") as denied:
-            await client.complete(
-                {"type": "ref/resource", "uri": hidden}, {"name": "id", "value": "4"}
-            )
-        assert denied.value.code == (-32602 if version == "2026-07-28" else -32002)
     assert calls == []
 
 

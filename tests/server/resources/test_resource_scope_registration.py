@@ -73,7 +73,7 @@ def test_resource_build_accepts_scope_iterators(templated: bool):
 
 
 @pytest.mark.parametrize("templated", [False, True])
-def test_extension_resource_aliases_keep_scope_requirements(templated: bool):
+def test_an_extension_resource_keeps_its_scope_requirements(templated: bool):
     extension = Extension("example/files")
     uri = "files://entries/{id}" if templated else "files://config"
     extension.resource(uri, entry if templated else fixed, scopes={"files:read"})
@@ -82,10 +82,9 @@ def test_extension_resource_aliases_keep_scope_requirements(templated: bool):
     extension.resources[uri].scopes = frozenset({"changed"})
 
     path = "entries/42" if templated else "config"
-    for address in (f"files://{path}", f"mcp-extensions://example/files/{path}"):
-        matched = registry.match_resource(address)
-        assert matched is not None
-        assert matched[0].scopes == frozenset({"files:read"})
+    matched = registry.match_resource(f"files://{path}")
+    assert matched is not None
+    assert matched[0].scopes == frozenset({"files:read"})
 
 
 @pytest.mark.parametrize("templated", [False, True])
@@ -99,4 +98,3 @@ def test_scoped_extension_registration_requires_authentication(templated: bool):
     assert not registry.extensions
     assert not registry.resources_fixed
     assert not registry.resources_templated
-    assert not registry.resource_aliases

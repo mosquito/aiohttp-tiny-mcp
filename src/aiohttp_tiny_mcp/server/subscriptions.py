@@ -17,7 +17,7 @@ from aiohttp_tiny_mcp.storage.sessions import SUBSCRIPTIONS_KEY, Session
 
 from .exchange import Exchange
 from .resource_auth import allowed_resource
-from .resource_tools import extensions_as_core, resource_capabilities, resource_modes
+from .resource_tools import request_capabilities
 
 SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId"
 LIST_CHANGES = {
@@ -75,7 +75,7 @@ def broadcasts_for(ex: Exchange) -> dict[str, str | None]:
     """
     found: dict[str, str | None] = {}
     for spec in ex.registry.extensions.values():
-        if spec.min_revision <= ex.adapter.version:
+        if spec.serves(ex.adapter.version):
             found.update(spec.notifications)
     return found
 
@@ -110,18 +110,17 @@ def merged(
 async def listen(ex: Exchange) -> EmptyResult:
     assert isinstance(ex.call.params, ListenParams)
     wanted = ex.call.params.notifications
-    caps = resource_capabilities(ex.registry, ex.adapter, resource_modes(ex.registry, ex.request))
+    caps = request_capabilities(ex.registry, ex.adapter, ex.request)
     accepted: dict[str, Any] = {}
     requested = wanted.wire()
     for field, capability in LIST_CHANGES.values():
         if requested.get(field) and caps.get(capability, {}).get("listChanged"):
             accepted[field] = True
     if caps.get("resources", {}).get("subscribe"):
-        core = extensions_as_core(ex.request)
         uris = [
             uri
             for uri in wanted.resource_subscriptions
-            if allowed_resource(ex.registry, ex.adapter, uri, ex.principal, core=core)
+            if allowed_resource(ex.registry, ex.adapter, uri, ex.principal)
         ]
         if uris:
             accepted["resourceSubscriptions"] = list(dict.fromkeys(uris))

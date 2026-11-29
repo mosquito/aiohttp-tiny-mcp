@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from pydantic import BaseModel, ConfigDict
@@ -13,7 +11,6 @@ from aiohttp_tiny_mcp import (
     Extension,
     NeedInput,
     Registry,
-    TextResourceContents,
     elicit,
 )
 from aiohttp_tiny_mcp.protocol.models import CacheableResult
@@ -73,49 +70,6 @@ async def test_extension_methods_use_metadata_validation_and_dependencies(transp
         with pytest.raises(ClientError) as unknown:
             await client.request_method("arithmetic/unknown")
         assert unknown.value.code == -32601
-
-
-@pytest.mark.parametrize("transport", [connect, over_http])
-@pytest.mark.parametrize("version", ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"])
-async def test_legacy_extensions_publish_prefixed_resources_and_manifest(transport, version):
-    extension = Extension("example.org/manual")
-
-    @extension.method("manual/get")
-    async def get(args: Nothing):
-        return {"text": "manual"}
-
-    @extension.resource("manual://guide/start.md", mime_type="text/markdown")
-    async def read(args: Nothing):
-        return TextResourceContents(uri="manual://guide/start.md", text="# Guide")
-
-    registry = Registry("legacy", "1")
-    registry.extension(extension)
-    prefix = "mcp-extensions://example.org/manual/"
-    async with transport(registry, adapter=version) as client:
-        discovery = await client.initialize()
-        assert "extensions" not in discovery["capabilities"]
-        assert {item.uri for item in await client.list_resources()} == {
-            prefix + "manifest.json",
-            prefix + "guide/start.md",
-            prefix + "manual/get",
-        }
-        result = await client.read_resource(prefix + "guide/start.md")
-        assert result.contents[0].text == "# Guide"
-        assert result.contents[0].uri == prefix + "guide/start.md"
-        manifest = await client.read_resource(prefix + "manifest.json")
-        details = json.loads(manifest.contents[0].text)
-        assert details["name"] == "example.org/manual"
-        assert details["capabilities"] == {}
-        assert details["methods"] == ["manual/get"]
-        assert details["resources"] == [prefix + "guide/start.md", prefix + "manual/get"]
-        assert details["methodResources"]["manual/get"]["uri"] == prefix + "manual/get"
-        invoked = await client.read_resource(prefix + "manual/get")
-        assert json.loads(invoked.contents[0].text) == {"text": "manual"}
-        with pytest.raises(ClientError) as missing:
-            await client.request_method("manual/get")
-        assert missing.value.code == -32601
-        with pytest.raises(ClientError):
-            await client.read_resource("manual://guide/start.md")
 
 
 def test_registration_is_atomic_and_reserves_protocol_methods():
@@ -217,13 +171,12 @@ def test_resource_conflicts_and_missing_providers_leave_registry_unchanged():
         return ""
 
     registry = Registry("conflicts", "1")
-    registry.resource("mcp-extensions://example.org/data/file", read)
+    registry.resource("data://file", read)
     extension = Extension("example.org/data")
     extension.resource("data://file", read)
     with pytest.raises(ValueError, match="duplicate resource"):
         registry.extension(extension)
     assert not registry.extensions
-    assert "data://file" not in registry.resources_fixed
 
     other = Extension("example.org/deps")
 

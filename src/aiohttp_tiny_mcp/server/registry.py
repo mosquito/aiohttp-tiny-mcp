@@ -18,7 +18,13 @@ from .exchange import Exchange, Instance
 from .middleware import Middleware
 from .request_state import DEFAULT_TTL_SECONDS as STATE_TTL_SECONDS
 from .request_state import RequestStates
-from .resource_tools import PROMPT_SCHEME, RESOURCE_TOOL_NAMES, resource_tool_specs
+from .resource_tools import (
+    PROMPT_SCHEME,
+    PROMPT_TOOL_NAMES,
+    RESOURCE_TOOL_NAMES,
+    prompt_tool_specs,
+    resource_tool_specs,
+)
 from .specs import Bound, PromptSpec, ResourceSpec, ToolSpec
 
 
@@ -72,6 +78,7 @@ class Registry:
         self.middlewares: tuple[Middleware, ...] = tuple(middlewares)
         self.resource_tools = resource_tools
         self.resource_tool_specs = resource_tool_specs() if resource_tools else {}
+        self.prompt_tool_specs = prompt_tool_specs() if resource_tools else {}
         self.request_state = RequestStates(self.session_store, request_state_ttl_seconds)
         self.hub_poll_seconds = hub_poll_seconds
         self.ask_timeout_seconds = ask_timeout_seconds
@@ -84,7 +91,6 @@ class Registry:
         self.completer: Bound | None = None
         self.providers: dict[type, Any] = {}
         self.extensions: dict[str, ExtensionSpec] = {}
-        self.resource_aliases: dict[str, ResourceSpec] = {}
 
     @property
     def auth(self) -> Authentication | tuple[Authentication, ...] | None:
@@ -147,55 +153,53 @@ class Registry:
                 raise ValueError(f"extension cannot broadcast a protocol notification: {method}")
             if method in self.broadcasts:
                 raise ValueError(f"duplicate broadcast notification: {method}")
-        routes, methods = extension.method_resources()
-        manifest = extension.manifest_resource(routes, methods)
-        assert manifest.definition is not None
-        if manifest.definition.uri in extension.resources:
-            raise ValueError("duplicate extension manifest resource")
-        if set(routes) & set(extension.resources):
-            raise ValueError("duplicate extension method resource")
-        resources = {**extension.resources, **routes, manifest.definition.uri: manifest}
+        resources = dict(extension.resources)
         templates = {
-            address
+            spec.template.uri_template
             for spec in self.resources_templated
             if spec.template is not None
-            for address in (spec.template.uri_template, spec.legacy_uri)
-            if address is not None
         }
-        claimed: set[str] = set()
         for uri, resource in resources.items():
             if resource.scopes and self.auth is None:
                 raise TypeError(
                     f"{uri}: scopes were declared, but this registry has no auth= -- "
                     f"a scope nothing verifies is a check that never runs"
                 )
-            for address in {uri, resource.legacy_uri}:
-                if address is None:
-                    continue
-                self.check_resource_address(address)
-                if (
-                    address in claimed
-                    or address in self.resources_fixed
-                    or address in self.resource_aliases
-                    or address in templates
-                ):
-                    raise ValueError(f"duplicate resource: {address}")
-                claimed.add(address)
+            self.check_resource_address(uri)
+            if uri in self.resources_fixed or uri in templates:
+                raise ValueError(f"duplicate resource: {uri}")
             self.check(uri, resource.bound, resource=True)
+        taken = self.extension_tools
+        for name, tool in extension.tools.items():
+            if tool.scopes and self.auth is None:
+                raise TypeError(
+                    f"{name}: scopes were declared, but this registry has no auth= -- "
+                    f"a scope nothing verifies is a check that never runs"
+                )
+            if self.resource_tools and name in RESOURCE_TOOL_NAMES:
+                raise ValueError(f"Tool name {name!r} is reserved for the resource tool interface.")
+            if self.resource_tools and name in PROMPT_TOOL_NAMES:
+                raise ValueError(f"Tool name {name!r} is reserved for the prompt tool interface.")
+            if name in self.tools or name in taken:
+                raise ValueError(f"duplicate tool: {name}")
+            self.check(name, tool.bound)
+        extension.attach(self)
         self.extensions[extension.name] = extension.snapshot()
         for uri, resource in resources.items():
             resource = resource.model_copy(deep=True)
             if resource.definition is not None:
                 self.resources_fixed[uri] = resource
-                if resource.legacy_uri is not None:
-                    self.resource_aliases[resource.legacy_uri] = resource
             else:
-                if resource.legacy_only:
-                    # Method query routes take precedence over file templates
-                    # such as skills/{name}, whose matcher also accepts '?'.
-                    self.resources_templated.insert(0, resource)
-                else:
-                    self.resources_templated.append(resource)
+                self.resources_templated.append(resource)
+
+    @property
+    def extension_tools(self) -> dict[str, tuple[str, ToolSpec]]:
+        """Each tool of an installed extension, with the name of its extension."""
+        return {
+            name: (extension, tool)
+            for extension, spec in self.extensions.items()
+            for name, tool in spec.tools.items()
+        }
 
     @property
     def broadcasts(self) -> frozenset[str]:
@@ -287,13 +291,17 @@ class Registry:
                 raise ValueError(
                     f"Tool name {spec.name!r} is reserved for the resource tool interface."
                 )
+            if self.resource_tools and spec.name in PROMPT_TOOL_NAMES:
+                raise ValueError(
+                    f"Tool name {spec.name!r} is reserved for the prompt tool interface."
+                )
             if spec.scopes and self.auth is None:
                 raise TypeError(
                     f"{spec.name}: scopes were declared, but this registry has no auth= -- "
                     f"a scope nothing verifies is a check that never runs"
                 )
             self.check(spec.name, spec.bound)
-            if spec.name in self.tools:
+            if spec.name in self.tools or spec.name in self.extension_tools:
                 raise ValueError(f"duplicate tool: {spec.name}")
             self.tools[spec.name] = spec
             return fn
@@ -312,17 +320,13 @@ class Registry:
                 )
             self.check(uri, spec.bound, resource=True)
             if spec.definition is not None:
-                if (
-                    spec.definition.uri in self.resources_fixed
-                    or spec.definition.uri in self.resource_aliases
-                ):
+                if spec.definition.uri in self.resources_fixed:
                     raise ValueError(f"duplicate resource: {spec.definition.uri}")
                 self.resources_fixed[spec.definition.uri] = spec
             else:
                 template = spec.template.uri_template if spec.template is not None else uri
                 if any(
-                    item.template is not None
-                    and template in (item.template.uri_template, item.legacy_uri)
+                    item.template is not None and template == item.template.uri_template
                     for item in self.resources_templated
                 ):
                     raise ValueError(f"duplicate resource template: {template}")
@@ -355,13 +359,11 @@ class Registry:
         return fn
 
     def match_resource(self, uri: str) -> tuple[ResourceSpec, dict[str, str]] | None:
-        fixed = self.resources_fixed.get(uri) or self.resource_aliases.get(uri)
+        fixed = self.resources_fixed.get(uri)
         if fixed is not None:
             return fixed, {}
         for spec in self.resources_templated:
             m = spec.pattern.match(uri)
-            if m is None and spec.legacy_pattern is not None:
-                m = spec.legacy_pattern.match(uri)
             if m:
                 variables = m.groupdict()
                 if (name := spec.reserved_variable) is not None:

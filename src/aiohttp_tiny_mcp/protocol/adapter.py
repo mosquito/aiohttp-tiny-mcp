@@ -162,9 +162,9 @@ class Adapter(ABC):
         except ValidationError as e:
             raise Rejected(Failure(FailureKind.MALFORMED, str(e))) from None
         operation = self.operation_for(msg.method)
-        if operation is None and registry is not None and self.supports_extensions:
+        if operation is None and registry is not None:
             if any(
-                msg.method in spec.methods and spec.min_revision <= self.version
+                msg.method in spec.methods and spec.serves(self.version)
                 for spec in registry.extensions.values()
             ):
                 operation = Operation.EXTENSION
@@ -343,21 +343,8 @@ class Adapter(ABC):
     def build_tool(self, spec: ToolSpec) -> ToolDef | None:
         """Project `spec` onto this revision. `describe_tool` caches the result."""
 
-    def describe_resource(
-        self, spec: ResourceSpec, *, core: bool = False
-    ) -> ResourceDef | ResourceTemplateDef | None:
-        """Project extension resources onto the URI understood by this revision.
-
-        `core` selects the resource form of an extension on a revision that has
-        native extensions. A revision without native extensions always uses it.
-        """
-        core = core or not self.supports_extensions
-        if spec.legacy_only and not core:
-            return None
-        if spec.definition is not None and spec.legacy_uri and core:
-            return spec.definition.model_copy(update={"uri": spec.legacy_uri})
-        if spec.template is not None and spec.legacy_uri and core:
-            return spec.template.model_copy(update={"uri_template": spec.legacy_uri})
+    def describe_resource(self, spec: ResourceSpec) -> ResourceDef | ResourceTemplateDef | None:
+        """Return how this revision shows `spec`, or None where it hides it."""
         return spec.definition if spec.definition is not None else spec.template
 
     def describe_prompt(self, spec: PromptSpec) -> PromptDef | None:

@@ -1,220 +1,161 @@
-# Extension compatibility through resources
+# Extensions for each client
 
-An application registers an `Extension` once. On MCP `2026-07-28`, its methods
-use native extension discovery and dispatch. On `2024-11-05`, `2025-03-26`,
-`2025-06-18`, and `2025-11-25`, the library publishes the same registered
-interface as ordinary MCP resources.
+An application registers an `Extension` one time. The extension has three
+parts, and each part reaches a client in its own way:
 
-`mcp-extensions://` is an application-defined URI scheme. It is not a new MCP
-method, capability, or resource type. The resource specifications permit custom
-URI schemes and parameterized resources:
-[2024-11-05](https://modelcontextprotocol.io/specification/2024-11-05/server/resources),
-[2025-03-26](https://modelcontextprotocol.io/specification/2025-03-26/server/resources),
-[2025-06-18](https://modelcontextprotocol.io/specification/2025-06-18/server/resources),
-and [2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/server/resources).
-
-## The protocol boundary
-
-| Operation | MCP `2026-07-28` | Older revisions |
+| Part | How a client uses it | Which clients |
 | --- | --- | --- |
-| Initialize or discover | `server/discover`, with `capabilities.extensions` | `initialize`, with the ordinary `resources` capability; no extension capability is added |
-| Discover callable interfaces | Native extension declarations | `resources/list`, `resources/templates/list`, and a JSON manifest resource |
-| Invoke a registered method | Its JSON-RPC method name | `resources/read` with a namespaced URI |
-| Return its value | Native method result | JSON serialized into `result.contents[0].text` |
-| Report failure | JSON-RPC error | JSON-RPC error from `resources/read` |
-| Display in the console | **Extensions** and **Skills** views | **Resources** and **Resource templates** only |
+| Methods | A JSON-RPC request with the name of the method | A client written as code, on each revision |
+| Resources | `resources/list` and `resources/read`, with the declared address | Each client |
+| Tools | `tools/list` and `tools/call` | A client that cannot call the methods |
 
-On an older revision, direct requests for `server/discover` or a registered
-custom method remain unavailable. Registering an extension does not change that
-revision's method map. The resource mapping does not advertise or enable native
-Tasks, Apps, or other optional capabilities.
+There is no automatic conversion between the parts. The author of the
+extension decides which operations a host with a model gets, and declares them
+as resources or tools.
 
-## Select the form on `2026-07-28`
+## Methods on each revision
 
-A connection on MCP `2026-07-28` gets the native form by default. Add
-`extensions=core` to the MCP endpoint URL to get the resource form on that
-revision too. The catalogue is then the same as on an older revision.
+A method is callable by its name on each revision. The request and the result
+have the same shape everywhere.
 
-| Endpoint query | Form on `2026-07-28` |
-| --- | --- |
-| No `extensions` parameter | Native extension methods and declared URIs |
-| `?extensions=native` | Native extension methods and declared URIs |
-| `?extensions=core` | The manifest, method routes, and `mcp-extensions://` addresses |
-
-<!-- name: async test_extensions_core -->
+<!-- name: async test_extension_forms -->
 ```python
-import json
-
 from pydantic import BaseModel
 
-from aiohttp_tiny_mcp import Client, Extension, Registry
-from aiohttp_tiny_mcp.protocol.selection import AdapterSet
-from aiohttp_tiny_mcp.testing import serving
+from aiohttp_tiny_mcp import Extension, Hint, Registry
+from aiohttp_tiny_mcp.testing import connect
+
+
+class JobRef(BaseModel):
+    job: str
 
 
 class Nothing(BaseModel):
     pass
 
 
-extension = Extension("example.org/manual")
+jobs = Extension("example.org/jobs")
 
 
-@extension.resource("manual://start.md", mime_type="text/markdown")
-async def start(args: Nothing) -> str:
-    return "# Start\n"
+@jobs.method("jobs/status")
+async def status(args: JobRef) -> dict:
+    return {"job": args.job, "state": "done"}
 
 
-registry = Registry("manual", "1.0")
-registry.extension(extension)
-adapter = AdapterSet.default().by_version["2026-07-28"]
-prefix = "mcp-extensions://example.org/manual/"
+@jobs.resource("jobs://queue", mime_type="text/plain")
+async def queue(args: Nothing) -> str:
+    return "empty"
 
-async with serving(registry) as url:
-    async with Client(url + "?extensions=core", adapter) as client:
-        listed = {resource.uri for resource in await client.list_resources()}
-        assert listed == {prefix + "manifest.json", prefix + "start.md"}
-        manifest = await client.read_resource(prefix + "manifest.json")
-        assert json.loads(manifest.contents[0].text)["resources"] == [prefix + "start.md"]
-        declared = await client.read_resource("manual://start.md")
-        assert declared.contents[0].text == "# Start\n"
+
+@jobs.tool(name="jobs_status", annotations=Hint.READ_ONLY)
+async def status_tool(args: JobRef) -> dict:
+    """Get the state of a job."""
+    return await status(args)
+
+
+registry = Registry("jobs", "1.0")
+registry.extension(jobs)
+
+for revision in ("2026-07-28", "2025-11-25", "2025-03-26"):
+    async with connect(registry, adapter=revision) as client:
+        result = await client.request_method("jobs/status", {"job": "a"})
+        assert result["state"] == "done"
 ```
 
-The declared URIs stay readable with `extensions=core`, but the catalogue does
-not list them. The server still declares the extension in `server/discover`,
-and the native methods still answer. The cache hints of the registry apply
-without change.
+Only `2026-07-28` has a place to declare an extension: `server/discover`
+lists it under `capabilities.extensions`. An older revision has no such
+field, thus a client of that revision learns the method names from the
+documentation of the server.
 
-An unknown value returns HTTP 400. The parameter changes nothing on an older
-revision, which always gets the resource form. Combine it with `resources=tool`
-to find and read the same addresses through the
-[resource tools](resources.md#access-through-tools). Over stdio, pass
-`extensions="core"` to [the launch function](../deployment/transports.md#stdio).
+A host with a model sends only the methods of its revision. The model in it
+cannot send a custom request. For that host, declare resources or tools.
 
-## Discover the complete interface
+## Resources keep their addresses
 
-Call `resources/list` and `resources/templates/list`. Follow each listing's
-`nextCursor` until all pages have been read. The full extension identifier is
-part of every compatibility URI:
+A resource of an extension is an ordinary resource. Each client on each
+revision lists it and reads it with the address that the extension declared.
 
-```text
-mcp-extensions://io.modelcontextprotocol/skills/manifest.json
-mcp-extensions://io.modelcontextprotocol/skills/skills/list
-mcp-extensions://io.modelcontextprotocol/skills/skills/get?params={params}
-mcp-extensions://io.modelcontextprotocol/skills/deploy/SKILL.md
+<!-- name: async test_extension_forms -->
+```python
+async with connect(registry, adapter="2025-11-25") as client:
+    assert [item.uri for item in await client.list_resources()] == ["jobs://queue"]
+    assert (await client.read_resource("jobs://queue")).contents[0].text == "empty"
 ```
 
-Read `manifest.json` through `resources/read`. Its JSON content contains:
+A client that has only tools reads the same addresses through the
+[resource tools](resources.md#access-through-tools).
 
-- `instructions`: how to invoke the mapped methods.
-- `methodResources`: each method's URI template, input schema, description,
-  and output schema when the handler declares a Pydantic return model.
-- `resources` and `resourceTemplates`: fixed addresses and parameterized routes.
-- `name`, `capabilities`, and `methods`: descriptive application data.
-- `notifications`: the methods `registry.broadcast` may send on the stream,
-  each with the params field that carries its topic, or `null` for a plain
-  broadcast; see [Broadcasts](extensions.md#broadcasts).
+## Tools for a client without the methods
 
-The `capabilities` field inside this JSON document is resource content. It is
-not the `capabilities` field of an MCP initialization response.
+`extension.tool()` takes the arguments of `registry.tool()`. The registry
+reserves the name when it installs the extension. The package makes no link
+between a method and a tool: declare the operations that a model needs, with
+names and descriptions for a model.
 
-Every registered method gets a parameterized route automatically. If its input
-schema has no required parameters, it also gets a fixed URI for an empty argument
-object. Listing routes or reading the manifest does not invoke method handlers.
+A request gets the tools of an extension by this rule:
 
-## Invoke a method using a resource read
+| Request | Tools of the extension |
+| --- | --- |
+| A revision with a handshake | shown |
+| `2026-07-28`, the client declares this extension | hidden |
+| `2026-07-28`, no declaration | shown |
+| `2026-07-28` with `?extensions=core` | shown |
+| `2026-07-28` with `?extensions=native` | hidden |
 
-For a method without arguments, send a normal resource request:
+<!-- name: async test_extension_forms; fixtures: serve -->
+```python
+from aiohttp_tiny_mcp import Client
+from aiohttp_tiny_mcp.protocol.selection import AdapterSet
 
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 1,
-  "method": "resources/read",
-  "params": {
-    "uri": "mcp-extensions://example.org/jobs/jobs/start"
-  }
-}
+url = await serve(registry)
+modern = AdapterSet.default().by_version["2026-07-28"]
+
+
+async def tool_names(address: str, **settings) -> set[str]:
+    async with Client(address, modern, **settings) as client:
+        return {tool.name for tool in await client.list_tools()}
+
+
+declared = {"extensions": {"example.org/jobs": {}}}
+assert await tool_names(url) == {"jobs_status"}
+assert await tool_names(url, **declared) == set()
+assert await tool_names(url + "?extensions=core", **declared) == {"jobs_status"}
+assert await tool_names(url + "?extensions=native") == set()
+
+older = AdapterSet.default().by_version["2025-11-25"]
+async with Client(url, older) as client:
+    await client.initialize()
+    result = await client.call_tool("jobs_status", {"job": "b"})
+    assert result.structured_content == {"job": "b", "state": "done"}
 ```
 
-A handler can return extension-specific data. For example, a task-shaped value
-is carried as text inside the standard resource response:
+The rule applies to each extension separately. A client that declares one
+extension still gets the tools of the other extensions.
 
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 1,
-  "result": {
-    "contents": [{
-      "uri": "mcp-extensions://example.org/jobs/jobs/start",
-      "mimeType": "application/json",
-      "text": "{\"resultType\":\"task\",\"task\":{\"taskId\":\"a\"}}"
-    }]
-  }
-}
-```
+## The `extensions` option
 
-The outer MCP result has only `contents`. It does not acquire `resultType`,
-`task`, `ttlMs`, or other fields from the extension value. The caller parses
-`text` as application JSON. A value inside that string does not change the
-negotiated protocol revision or make the host a native Tasks client.
+The option of the connection selects the form on `2026-07-28`:
 
-For arguments, serialize the complete argument object as JSON, percent-encode
-it once, and substitute it for `{params}`. For example, `{"taskId":"a"}` becomes:
+| Endpoint query | Declaration in `server/discover` | Native results | Tools of the extensions |
+| --- | --- | --- | --- |
+| No `extensions` parameter | yes | by the declaration of the client | when the client did not declare |
+| `?extensions=native` | yes | by the declaration of the client | no |
+| `?extensions=core` | no | no | yes |
 
-```text
-mcp-extensions://example.org/jobs/tasks/get?params=%7B%22taskId%22%3A%22a%22%7D
-```
+With `core`, the server treats the client as a client without extensions, as
+on an older revision: `server/discover` declares no extension, and the client
+gets the resources and the tools. A method stays callable by its name.
 
-Fields such as `inputResponses` remain inside that encoded object. They are not
-added to the outer `resources/read` parameters. The server decodes the object,
-validates it with the method's Pydantic model, resolves dependencies, and invokes
-the same handler. Invalid arguments produce `-32602`; a handler's `Rejected`
-failure retains its mapped error code, message, and data.
+An unknown value returns HTTP 400. The option has no effect on an older
+revision. Over stdio, pass `extensions="core"` or `extensions="native"` to
+[the launch function](../deployment/transports.md#stdio).
 
-## Files, pagination, and dynamic data
+The tool list on `2026-07-28` depends on the declarations of the client. When
+an installed extension has tools, `tools/list` carries `ttlMs: 0` and
+`cacheScope: "private"`.
 
-The library translates `uri` fields in method arguments and results between
-canonical addresses and namespaced addresses for files registered on that
-extension. File templates also receive namespaced equivalents. Text and binary
-file contents remain unchanged; returned resource content identifies the
-requested URI. Resources registered directly on `Registry` do not acquire an
-extension namespace.
+## Limit an extension to newer revisions
 
-Cursors remain opaque. A `nextCursor` inside a method's JSON content belongs to
-that method: put it into the next encoded argument object as `cursor`. It is
-separate from the outer pagination of `resources/list`.
-
-The manifest captures route declarations when `registry.extension()` installs
-them. Each method resource read invokes its handler again, so dynamic catalogs,
-job state, updates, and cancellation do not require rebuilding the registry.
-See [Dynamic skills](dynamic-skills.md) for live file handlers.
-
-## Behavior and limits
-
-All registered methods are mapped, including methods that change state.
-Reading a mapped `tasks/update` or `tasks/cancel` resource invokes that operation.
-This is this library's application convention; the older MCP specifications do
-not define extension invocation semantics for resource reads. The descriptions
-and manifest identify method resources as invocations. Clients must invoke them
-deliberately and must not substitute cached content for a requested operation.
-
-The mapping exposes implemented handlers. It does not implement an extension's
-business logic, durable task storage, an Apps iframe host, or OAuth token flows.
-Configure endpoint protection through the [authentication guide](auth.md).
-It does not synthesize native extension notifications or teach older clients
-automatic polling or skill activation. An agent can read the manifest and use
-the complete registered request/resource interface through standard resource
-operations; specialized host behavior still requires host support.
-
-Transport requirements remain revision-specific. In particular, MCP
-`2024-11-05` predates Streamable HTTP. The library can accept that revision over
-its HTTP endpoint, but this does not redefine the historical transport. See
-[Transports](../deployment/transports.md).
-
-## Regression checks
-
-`tests/extensions/test_extension_wire.py` captures requests and responses over stdio and
-HTTP for all four older revisions. It checks unchanged method maps, resource-only
-capability advertisement, ordinary listing/read envelopes, and rejection of
-native extension calls. It also checks that extension-specific fields remain
-inside resource text and that discovery does not invoke handlers.
+`Extension(name, min_revision="2026-07-28")` hides the methods and the tools
+of the extension from a client of an earlier revision. Without `min_revision`,
+the extension serves each revision.

@@ -92,14 +92,18 @@ assert.deepEqual(JSON.parse(byId['mcp-json'].code), {
 });
 assert.deepEqual(JSON.parse(byId.cursor.code), {mcpServers: {mcp: {url: endpoint}}});
 assert.deepEqual(JSON.parse(byId.copilot.code), {
-  mcpServers: {mcp: {type: 'http', url: endpoint + '&resources=tool', tools: ['*']}},
+  mcpServers: {mcp: {
+    type: 'http',
+    url: endpoint + '&resources=tool&prompts=tool&prompts=native&extensions=core',
+    tools: ['*'],
+  }},
 });
 assert.deepEqual(JSON.parse(byId.gemini.code), {mcpServers: {mcp: {httpUrl: endpoint}}});
 assert.deepEqual(JSON.parse(byId.pi.code), {
-  mcpServers: {mcp: {url: endpoint + '&resources=tool'}},
+  mcpServers: {mcp: {url: endpoint + '&prompts=resource&extensions=core'}},
 });
 assert.deepEqual(JSON.parse(byId.antigravity.code), {
-  mcpServers: {mcp: {serverUrl: endpoint + '&resources=tool'}},
+  mcpServers: {mcp: {serverUrl: endpoint + '&resources=tool&prompts=tool&extensions=core'}},
 });
 assert.deepEqual(JSON.parse(byId.opencode.code), {
   $schema: 'https://opencode.ai/config.json',
@@ -121,8 +125,12 @@ assert.equal(JSON.stringify(options), before);
 for (const config of configs.filter(config => config.language === 'json')) {
   const body = JSON.parse(config.code);
   const server = (body.mcpServers || body.mcp.servers)['chat-test_1'];
-  const expected = ['pi', 'antigravity', 'copilot'].includes(config.id)
-    ? endpoint + '&resources=tool' : endpoint;
+  const suffix = {
+    pi: '&prompts=resource&extensions=core',
+    antigravity: '&resources=tool&prompts=tool&extensions=core',
+    copilot: '&resources=tool&prompts=tool&prompts=native&extensions=core',
+  }[config.id] || '';
+  const expected = endpoint + suffix;
   assert.equal(server.url || server.httpUrl || server.serverUrl, expected);
   assert.deepEqual(server.headers, headers);
   assert.ok(!config.verify.includes('sign in'));
@@ -195,18 +203,26 @@ for (const endpoint of [
 ]) {
   const configured = agentConfigurations({endpoint});
   const disabled = agentConfigurations({endpoint, resourceTools: false});
-  for (const id of ['pi', 'antigravity']) {
+  for (const id of ['antigravity']) {
     const readUrl = configs => {
       const server = JSON.parse(configs.find(config => config.id === id).code).mcpServers.mcp;
       return server.url || server.serverUrl;
     };
     const enabledUrl = new URL(readUrl(configured));
     assert.deepEqual(enabledUrl.searchParams.getAll('resources'), ['tool']);
+    assert.deepEqual(enabledUrl.searchParams.getAll('prompts'), ['tool']);
+    assert.deepEqual(enabledUrl.searchParams.getAll('extensions'), ['core']);
     const original = new URL(endpoint);
     original.searchParams.delete('resources');
     enabledUrl.searchParams.delete('resources');
+    enabledUrl.searchParams.delete('prompts');
+    enabledUrl.searchParams.delete('extensions');
     assert.deepEqual([...enabledUrl.searchParams], [...original.searchParams]);
-    assert.equal(readUrl(disabled), endpoint);
+    // Without the resource tools, the agent keeps its extensions preset only.
+    const disabledUrl = new URL(readUrl(disabled));
+    assert.deepEqual(disabledUrl.searchParams.getAll('extensions'), ['core']);
+    disabledUrl.searchParams.delete('extensions');
+    assert.deepEqual([...disabledUrl.searchParams], [...new URL(endpoint).searchParams]);
   }
   const cursor = JSON.parse(configured.find(config => config.id === 'cursor').code).mcpServers.mcp;
   assert.equal(new URL(cursor.url).searchParams.has('resources'), false);
@@ -221,12 +237,12 @@ def test_explicit_resource_modes_apply_to_every_agent() -> None:
     run(r"""
 const endpoint = 'https://example.com/mcp?token=a%20b&resources=native&resources=tool&x=%2f';
 for (const resourceModes of [['tool'], ['native'], ['tool', 'native']]) {
-  for (const config of agentConfigurations({endpoint, resourceModes})) {
+  const options = {endpoint, resourceModes, promptModes: ['native'], extensions: ''};
+  for (const config of agentConfigurations(options)) {
     let expected = 'https://example.com/mcp?token=a%20b&x=%2f'
       + (resourceModes.includes('tool')
         ? '&' + resourceModes.map(mode => `resources=${mode}`).join('&') : '');
     if (config.language === 'toml') {
-      if (resourceModes.includes('native')) expected += '&prompts=resource';
       assert.ok(config.code.includes(JSON.stringify(expected)));
     }
     else {
@@ -241,7 +257,7 @@ for (const resourceModes of [[], ['invalid'], ['tool', 'invalid'], 'tool']) {
 }
 assert.doesNotThrow(() => agentConfigurations({endpoint, resourceModes: [], resourceTools: false}));
 const native = agentConfigurations({endpoint: 'https://example.com/mcp?resources=tool&resources=native',
-  resourceModes: ['native']});
+  resourceModes: ['native'], promptModes: ['native'], extensions: ''});
 assert.equal(JSON.parse(native[0].code).mcpServers.mcp.url, 'https://example.com/mcp');
 """)
 
@@ -276,59 +292,125 @@ assert.equal(page.agentName.value, 'workspace_console');
 """)
 
 
-def test_agent_dialog_resource_defaults_and_independent_overrides() -> None:
+def test_agent_dialog_selectors_follow_the_agent_and_take_overrides() -> None:
     run_dialog(r"""
 openAgentSetup();
-assert.equal(page.agentResourcesTool.checked, false);
-assert.equal(page.agentResourcesNative.checked, true);
-assert.equal(page.agentPromptResources.checked, false);
-page.agentMethod.value = 'codex';
-page.agentMethod.onchange();
-assert.equal(page.agentResourcesTool.checked, false);
-assert.equal(page.agentResourcesNative.checked, true);
-assert.equal(page.agentPromptResources.checked, true);
-assert.match(page.agentCode.value, /mcp\?prompts=resource/);
-page.agentPromptResources.checked = false;
-page.agentPromptResources.onchange();
-assert.doesNotMatch(page.agentCode.value, /prompts=resource/);
-for (const agent of ['copilot', 'pi', 'antigravity']) {
+const forms = () => [
+  page.agentResources.value, page.agentPrompts.value, page.agentExtensions.value,
+];
+assert.deepEqual(forms(), ['native', 'native', '']);
+assert.doesNotMatch(page.agentCode.value, /[?&](resources|prompts|extensions)=/);
+
+const expected = {
+  codex: ['native', 'resource', ''],
+  pi: ['native', 'resource', 'core'],
+  copilot: ['tool', 'tool,native', 'core'],
+  antigravity: ['tool', 'tool', 'core'],
+  cursor: ['native', 'native', ''],
+  gemini: ['native', 'native', ''],
+  opencode: ['native', 'native', ''],
+  'mcp-json': ['native', 'native', ''],
+};
+for (const [agent, values] of Object.entries(expected)) {
   page.agentMethod.value = agent;
   page.agentMethod.onchange();
-  assert.equal(page.agentResourcesTool.checked, true);
-  assert.equal(page.agentResourcesNative.checked, false);
+  assert.deepEqual(forms(), values, agent);
 }
-page.agentResourcesNative.checked = true;
-page.agentResourcesNative.onchange();
-const modes = () => {
+
+page.agentMethod.value = 'codex';
+page.agentMethod.onchange();
+assert.match(page.agentCode.value, /mcp\?prompts=resource"/);
+page.agentPrompts.value = 'resource,native';
+page.agentPrompts.onchange();
+assert.match(page.agentCode.value, /mcp\?prompts=resource&prompts=native"/);
+page.agentPrompts.value = 'native';
+page.agentPrompts.onchange();
+assert.doesNotMatch(page.agentCode.value, /prompts=/);
+page.agentExtensions.value = 'core';
+page.agentExtensions.onchange();
+assert.match(page.agentCode.value, /mcp\?extensions=core"/);
+
+page.agentMethod.value = 'antigravity';
+page.agentMethod.onchange();
+assert.equal(page.agentExtensions.value, 'core');
+const query = name => {
   const server = JSON.parse(page.agentCode.value).mcpServers[page.agentName.value];
-  return new URL(server.serverUrl).searchParams.getAll('resources');
+  return new URL(server.serverUrl).searchParams.getAll(name);
 };
-assert.deepEqual(modes(), ['tool', 'native']);
+assert.deepEqual(query('resources'), ['tool']);
+assert.deepEqual(query('prompts'), ['tool']);
+assert.deepEqual(query('extensions'), ['core']);
+page.agentResources.value = 'tool,native';
+page.agentResources.onchange();
+assert.deepEqual(query('resources'), ['tool', 'native']);
 page.agentLevel.value = 'project';
 page.agentLevel.onchange();
 page.agentName.value = 'personal';
 page.agentName.oninput();
 page.agentHeaders.checked = false;
 page.agentHeaders.onchange();
-assert.deepEqual(modes(), ['tool', 'native']);
-page.agentResourcesTool.checked = false;
-page.agentResourcesNative.checked = false;
-page.agentResourcesTool.onchange();
-assert.equal(page.agentCode.value, '');
-assert.equal(page.agentCopy.disabled, true);
-assert.match(page.agentError.textContent, /at least one/);
+assert.deepEqual(query('resources'), ['tool', 'native']);
+assert.deepEqual(query('prompts'), ['tool']);
+
 page.agentMethod.value = 'cursor';
 page.agentMethod.onchange();
-assert.equal(page.agentResourcesTool.checked, false);
-assert.equal(page.agentResourcesNative.checked, true);
+assert.deepEqual(forms(), ['native', 'native', '']);
 assert.equal(page.agentCopy.disabled, false);
 assert.equal(JSON.parse(page.agentCode.value).mcpServers.personal.url, 'https://example.com/mcp');
+
 document.documentElement.dataset.resourceTools = 'false';
 page.endpoint.value = '/mcp?token=a%20b&resources=custom';
 openAgentSetup();
-assert.equal(page.agentResources.hidden, true);
+assert.equal(page.agentResourcesField.hidden, true);
+assert.equal(page.agentPromptsField.hidden, true);
 assert.equal(JSON.parse(page.agentCode.value).mcpServers.personal.url,
   'https://example.com/mcp?token=a%20b&resources=custom');
+page.agentExtensions.value = 'native';
+page.agentExtensions.onchange();
+assert.equal(JSON.parse(page.agentCode.value).mcpServers.personal.url,
+  'https://example.com/mcp?token=a%20b&resources=custom&extensions=native');
+""")
+
+
+def test_the_extensions_form_applies_to_every_agent() -> None:
+    run(r"""
+const endpoint = 'https://example.com/mcp?token=a%20b&extensions=core&x=%2f';
+const urlOf = config => {
+  if (config.language === 'toml') {
+    return JSON.parse(/url = (".*")/.exec(config.code)[1]);
+  }
+  const body = JSON.parse(config.code);
+  const server = (body.mcpServers || body.mcp.servers).mcp;
+  return server.url || server.httpUrl || server.serverUrl;
+};
+const options = {endpoint, resourceModes: ['native'], promptModes: ['native']};
+// Without a choice, the preset of the agent applies, and an empty preset keeps the address.
+for (const config of agentConfigurations(options)) {
+  const preset = ['copilot', 'antigravity', 'pi'].includes(config.id);
+  assert.equal(urlOf(config),
+    preset ? 'https://example.com/mcp?token=a%20b&x=%2f&extensions=core' : endpoint, config.id);
+}
+for (const [extensions, expected] of [
+  ['', 'https://example.com/mcp?token=a%20b&x=%2f'],
+  ['native', 'https://example.com/mcp?token=a%20b&x=%2f&extensions=native'],
+  ['core', 'https://example.com/mcp?token=a%20b&x=%2f&extensions=core'],
+]) {
+  for (const config of agentConfigurations({...options, extensions})) {
+    assert.equal(urlOf(config), expected, `${config.id} ${extensions}`);
+  }
+}
+assert.throws(() => agentConfigurations({...options, extensions: 'other'}), /extensions/);
+const agents = [
+  'mcp-json', 'codex', 'cursor', 'copilot', 'gemini', 'pi', 'antigravity', 'opencode',
+];
+for (const agent of agents) {
+  assert.equal(agentExtensionsDefault(agent),
+    ['copilot', 'antigravity', 'pi'].includes(agent) ? 'core' : '');
+}
+assert.deepEqual(agentResourceDefaults('pi'), ['native']);
+assert.deepEqual(agentPromptDefaults('pi'), ['resource']);
+assert.deepEqual(agentPromptDefaults('copilot'), ['tool', 'native']);
+assert.deepEqual(agentPromptDefaults('antigravity'), ['tool']);
 """)
 
 
@@ -354,4 +436,36 @@ for (const headers of [null, [], 'value', {'bad header': 'x'}, {'': 'x'},
   assert.throws(() => agentConfigurations({endpoint, headers}), /[Hh]eader/);
 }
 assert.throws(() => agentConfigurations(), /endpoint/);
+""")
+
+
+def test_explicit_prompt_modes_apply_to_every_agent() -> None:
+    run(r"""
+const endpoint = 'https://example.com/mcp?token=a%20b&prompts=resource&x=%2f';
+const cases = [
+  [['native'], ''],
+  [['tool'], '&prompts=tool'],
+  [['resource'], '&prompts=resource'],
+  [['native', 'tool'], '&prompts=tool&prompts=native'],
+  [['tool', 'resource', 'native'], '&prompts=resource&prompts=tool&prompts=native'],
+];
+for (const [promptModes, suffix] of cases) {
+  const options = {endpoint, resourceModes: ['native'], promptModes, extensions: ''};
+  for (const config of agentConfigurations(options)) {
+    const expected = 'https://example.com/mcp?token=a%20b&x=%2f' + suffix;
+    if (config.language === 'toml') assert.ok(config.code.includes(JSON.stringify(expected)));
+    else {
+      const body = JSON.parse(config.code);
+      const server = (body.mcpServers || body.mcp.servers).mcp;
+      assert.equal(server.url || server.httpUrl || server.serverUrl, expected);
+    }
+  }
+}
+for (const promptModes of [[], ['invalid'], ['tool', 'invalid'], 'tool']) {
+  assert.throws(() => agentConfigurations({endpoint, promptModes}), /prompt interface/);
+}
+assert.doesNotThrow(() => agentConfigurations({endpoint, promptModes: [], resourceTools: false}));
+assert.deepEqual(agentPromptDefaults('codex'), ['resource']);
+assert.deepEqual(agentPromptDefaults('pi'), ['resource']);
+assert.deepEqual(agentPromptDefaults('cursor'), ['native']);
 """)

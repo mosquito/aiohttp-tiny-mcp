@@ -40,7 +40,8 @@ class Nothing(BaseModel):
         ("tool", None, True),
         ("native", "resource", True),
         ("tool", "resource", True),
-        ("tool", "resource", False),
+        ("native", "tool", True),
+        ("tool", "tool", False),
     ],
 )
 async def test_run_stdio_selects_resource_and_prompt_modes(tmp_path, resources, prompts, enabled):
@@ -67,42 +68,37 @@ asyncio.run(run_stdio(registry, resources={resources!r}, prompts={prompts!r}))
 """
     )
     adapter = AdapterSet.default().by_version["2026-07-28"]
+    resources = (resources or "native") if enabled else "native"
+    prompts = (prompts or "native") if enabled else "native"
     async with StdioClient.spawn(sys.executable, str(script), adapter=adapter) as client:
         capabilities = (await client.initialize())["capabilities"]
-        uri = "mcp-prompt:///guide"
-        prompt = await client.get_prompt("guide", {})
-        assert prompt.messages[0].content.text == "prompt message"
-        if resources == "tool" and enabled:
-            assert "resources" not in capabilities
-            assert {tool.name for tool in await client.list_tools()} == {
-                "mcp_resources_list",
-                "mcp_resources_read",
-            }
+        assert ("prompts" in capabilities) is (prompts == "native")
+        assert ("resources" in capabilities) is (resources == "native")
+        tools = {tool.name for tool in await client.list_tools()}
+        assert ({"mcp_resources_list", "mcp_resources_read"} <= tools) is (resources == "tool")
+        assert ({"mcp_prompts_list", "mcp_prompts_get"} <= tools) is (prompts == "tool")
+        if prompts == "native":
+            prompt = await client.get_prompt("guide", {})
+            assert prompt.messages[0].content.text == "prompt message"
+        else:
+            with pytest.raises(ClientError, match="native prompts are disabled"):
+                await client.get_prompt("guide", {})
+        if prompts == "tool":
+            got = await client.call_tool("mcp_prompts_get", {"name": "guide"})
+            assert "prompt message" in got.content[0].text
+        if prompts == "resource" and resources == "native":
+            assert "prompt://guide" in {item.uri for item in await client.list_resources()}
+            read = await client.read_resource("prompt://guide")
+            assert "prompt message" in read.contents[0].text
+        if prompts == "resource" and resources == "tool":
             data = await client.call_tool("mcp_resources_list", {})
-            assert {
+            listed = {
                 item.get("uriTemplate", item.get("uri"))
                 for item in data.structured_content["items"]
-            } == {
-                "file://example",
-                uri,
             }
-            result = await client.call_tool("mcp_resources_read", {"uri": uri})
-            assert result.structured_content["messages"][0]["content"]["text"] == "prompt message"
-            with pytest.raises(ClientError):
-                await client.list_resources()
-        else:
-            assert "resources" in capabilities
-            assert await client.list_tools() == []
-            assert [item.uri for item in await client.list_resources()] == ["file://example"]
-            templates = await client.list_resource_templates()
-            if prompts == "resource" and enabled:
-                assert [item.uri_template for item in templates] == [uri]
-                result = await client.read_resource(uri)
-                assert json.loads(result.contents[0].text)["messages"][0]["content"]["text"] == (
-                    "prompt message"
-                )
-            else:
-                assert templates == []
+            assert listed == {"file://example", "prompt://guide"}
+            read = await client.call_tool("mcp_resources_read", {"uri": "prompt://guide"})
+            assert "prompt message" in read.content[0].text
 
 
 @pytest.mark.parametrize("option", ["resources", "prompts", "extensions"])

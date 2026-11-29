@@ -388,7 +388,7 @@ class Adapter2026_07_28(Adapter):  # noqa: N801 -- revision date, greppable agai
                 else dict(spec.capabilities)
             )
             for name, spec in registry.extensions.items()
-            if spec.min_revision <= self.version
+            if spec.serves(self.version)
         }
         if extensions:
             caps["extensions"] = extensions

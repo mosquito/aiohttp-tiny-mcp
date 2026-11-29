@@ -803,9 +803,10 @@ const page = {
   agentHeadersField: document.getElementById("agent-headers-field"),
   agentHeaders: document.getElementById("agent-headers"),
   agentResources: document.getElementById("agent-resources"),
-  agentResourcesTool: document.getElementById("agent-resources-tool"),
-  agentResourcesNative: document.getElementById("agent-resources-native"),
-  agentPromptResources: document.getElementById("agent-prompt-resources"),
+  agentResourcesField: document.getElementById("agent-resources-field"),
+  agentPrompts: document.getElementById("agent-prompts"),
+  agentPromptsField: document.getElementById("agent-prompts-field"),
+  agentExtensions: document.getElementById("agent-extensions"),
   agentTarget: document.getElementById("agent-target"),
   agentInstructions: document.getElementById("agent-instructions"),
   agentLanguage: document.getElementById("agent-language"),
@@ -879,6 +880,8 @@ let endpointUrl = null;
 //: Where the page was told the endpoint is. The field starts from it and may add a query.
 let configuredEndpoint = null;
 let endpointDeclarations = [];
+// The query options that each endpoint reads. An undeclared endpoint shows only these.
+let endpointOptions = { type: "object", properties: {} };
 let endpointFields = [];
 const credentials = new ConsoleCredentials();
 let authEndpoint = null;
@@ -902,11 +905,12 @@ function defaultAgentName(url) {
 
 function resetAgentResources() {
   if (!page.agentResources) return;
-  page.agentResources.hidden = document.documentElement.dataset.resourceTools === "false";
-  const modes = agentResourceDefaults(page.agentMethod.value);
-  page.agentResourcesTool.checked = modes.includes("tool");
-  page.agentResourcesNative.checked = modes.includes("native");
-  page.agentPromptResources.checked = agentPromptResourceDefault(page.agentMethod.value);
+  const disabled = document.documentElement.dataset.resourceTools === "false";
+  page.agentResourcesField.hidden = disabled;
+  page.agentPromptsField.hidden = disabled;
+  page.agentResources.value = agentResourceDefaults(page.agentMethod.value).join(",");
+  page.agentPrompts.value = agentPromptDefaults(page.agentMethod.value).join(",");
+  page.agentExtensions.value = agentExtensionsDefault(page.agentMethod.value);
 }
 
 function agentLevelKey() {
@@ -931,18 +935,15 @@ function renderAgentSetup() {
   page.agentDocs.hidden = true;
   try {
     if (!agentConnection) return;
-    page.agentPromptResources.disabled = !page.agentResourcesNative.checked;
     const variants = agentConfigurations({
       endpoint: agentConnection.url,
       level: page.agentLevel.value,
       name: page.agentName.value,
       headers: page.agentHeaders.checked ? agentConnection.headers : {},
       resourceTools: document.documentElement.dataset.resourceTools !== "false",
-      promptResources: page.agentPromptResources.checked,
-      resourceModes: page.agentResources ? [
-        ...(page.agentResourcesTool.checked ? ["tool"] : []),
-        ...(page.agentResourcesNative.checked ? ["native"] : []),
-      ] : undefined,
+      promptModes: page.agentPrompts ? page.agentPrompts.value.split(",") : undefined,
+      extensions: page.agentExtensions ? page.agentExtensions.value : undefined,
+      resourceModes: page.agentResources ? page.agentResources.value.split(",") : undefined,
     });
     const choice = page.agentMethod.value;
     page.agentMethod.textContent = "";
@@ -1005,9 +1006,9 @@ function setupAgentDialog() {
     renderAgentSetup();
   };
   if (page.agentResources) {
-    page.agentResourcesTool.onchange = renderAgentSetup;
-    page.agentResourcesNative.onchange = renderAgentSetup;
-    page.agentPromptResources.onchange = renderAgentSetup;
+    page.agentResources.onchange = renderAgentSetup;
+    page.agentPrompts.onchange = renderAgentSetup;
+    page.agentExtensions.onchange = renderAgentSetup;
   }
   page.agentLevel.onchange = () => {
     try { localStorage.setItem(agentLevelKey(), page.agentLevel.value); } catch {}
@@ -1294,8 +1295,24 @@ function selectedDeclaration() {
   return page.endpointSelect.value === "" ? null : endpointDeclarations[Number(page.endpointSelect.value)];
 }
 
+function endpointQuery() {
+  return selectedDeclaration()?.query || endpointOptions;
+}
+
 function setupEndpoints() {
   endpointDeclarations = JSON.parse(document.documentElement.dataset.endpoints || "[]");
+  try {
+    endpointOptions = JSON.parse(document.documentElement.dataset.endpointOptions || "") || endpointOptions;
+  } catch {}
+  const changed = () => {
+    let url;
+    try {
+      url = authenticationEndpoint();
+      page.authEndpoint.textContent = url.pathname + url.search;
+    } catch {}
+  };
+  page.endpointParameters.addEventListener("input", changed);
+  page.endpointParameters.addEventListener("change", changed);
   if (!endpointDeclarations.length) return;
   page.endpointDeclared.hidden = false;
   const custom = element("option", null, "Custom URL");
@@ -1320,15 +1337,6 @@ function setupEndpoints() {
       updateAuthMethods(url);
     }
   };
-  const changed = () => {
-    let url;
-    try {
-      url = authenticationEndpoint();
-      page.authEndpoint.textContent = url.pathname + url.search;
-    } catch {}
-  };
-  page.endpointParameters.addEventListener("input", changed);
-  page.endpointParameters.addEventListener("change", changed);
 }
 
 function matchingEndpoint(url) {
@@ -1350,7 +1358,10 @@ function endpointDialog(url) {
 }
 
 function authenticationEndpoint() {
-  return selectedDeclaration() ? declaredEndpoint() : chosenEndpoint();
+  if (selectedDeclaration()) return declaredEndpoint();
+  const url = chosenEndpoint();
+  // The option fields are current only while the dialog shows them.
+  return page.authentication.open ? withQueryFields(url, endpointOptions) : url;
 }
 
 function updateDeclaredEndpoint(url = null) {
@@ -1358,8 +1369,9 @@ function updateDeclaredEndpoint(url = null) {
   page.endpointDescription.textContent = selected?.description || "Edit the endpoint URL in the main toolbar.";
   page.endpointParameters.textContent = "";
   page.endpointParameters.endpoint = url?.href || null;
-  endpointFields = selected && Object.keys(selected.query.properties || {}).length
-    ? buildFields(selected.query, page.endpointParameters) : [];
+  const query = endpointQuery();
+  endpointFields = Object.keys(query.properties || {}).length
+    ? buildFields(query, page.endpointParameters) : [];
   for (const input of endpointFields) {
     if (input.dataset.name.toLowerCase() === "token" && input.dataset.kind === "string") {
       input.type = "password";
@@ -1379,7 +1391,7 @@ function updateDeclaredEndpoint(url = null) {
     } else if (kind === "choices") {
       for (const option of input.choiceInputs) option.checked = values.includes(String(JSON.parse(option.value)));
     } else if (kind === "array") {
-      const property = selected.query.properties[input.dataset.name];
+      const property = query.properties[input.dataset.name];
       const schema = property.items ? property : (property.anyOf || []).find(branch => branch.items);
       const itemType = schema?.items.type;
       const converted = values.map(value => ["number", "integer"].includes(itemType) ? Number(value)
@@ -1400,6 +1412,10 @@ function declaredEndpoint() {
   if (url.origin !== location.origin || url.username || url.password || url.hash) {
     throw new Error("The endpoint must be a path on this server.");
   }
+  return withQueryFields(url, selected.query);
+}
+
+function withQueryFields(url, query) {
   const absent = missing(endpointFields);
   if (absent.length) throw new Error(`Fill in query parameters: ${absent.map(input => input.dataset.name).join(", ")}.`);
   const values = readFields(endpointFields);
@@ -1408,12 +1424,12 @@ function declaredEndpoint() {
       values[input.dataset.name] = input.value;
     }
   }
-  for (const name of selected.query.required || []) {
+  for (const name of query.required || []) {
     if (values[name] === null || values[name] === undefined || (Array.isArray(values[name]) && !values[name].length)) {
       throw new Error(`Fill in query parameter: ${name}.`);
     }
   }
-  for (const name of Object.keys(selected.query.properties || {})) {
+  for (const name of Object.keys(query.properties || {})) {
     url.searchParams.delete(name);
   }
   for (const [name, value] of Object.entries(values)) {

@@ -96,16 +96,11 @@ async def test_broadcast_publishes_a_notification_and_returns_its_id(broadcast_r
 # --- discovery --------------------------------------------------------------
 
 
-async def test_the_capability_block_and_the_manifest_list_the_broadcasts(broadcast_registry):
+async def test_the_capability_block_lists_the_broadcasts(broadcast_registry):
     async with connect(broadcast_registry, adapter=MODERN) as modern:
         discovered = await modern.initialize()
         block = discovered["capabilities"]["extensions"]["example.org/backlog"]
         assert block["notifications"] == {NOTE: None, TASK: None}
-
-    async with connect(broadcast_registry, adapter=LEGACY) as legacy:
-        found = await legacy.read_resource("mcp-extensions://example.org/backlog/manifest.json")
-        manifest = json.loads(found.contents[0].text)
-        assert manifest["notifications"] == {NOTE: None, TASK: None}
 
 
 # --- delivery ---------------------------------------------------------------
@@ -256,12 +251,6 @@ async def test_the_declaration_shows_the_topic_field():
     async with connect(broadcast_registry, adapter=MODERN) as modern:
         block = (await modern.initialize())["capabilities"]["extensions"]["example.org/projects"]
         assert block["notifications"] == {PROJECT: "project", TASK: None}
-    async with connect(broadcast_registry, adapter=LEGACY) as legacy:
-        found = await legacy.read_resource("mcp-extensions://example.org/projects/manifest.json")
-        assert json.loads(found.contents[0].text)["notifications"] == {
-            PROJECT: "project",
-            TASK: None,
-        }
 
 
 async def test_listeners_get_the_topics_they_named_and_a_bare_name_gets_all():

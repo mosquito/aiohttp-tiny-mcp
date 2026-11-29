@@ -44,8 +44,9 @@ const page = {
   endpoint: element('input'), endpointSelect: element('select'),
   endpointDescription: element('p'), endpointParameters: element('fieldset'),
   endpointManual: element('label'), endpointDeclared: element('section'),
-  authenticate: element('button'),
+  authenticate: element('button'), authentication: element('dialog'),
 };
+page.authentication.open = false;
 page.endpointDeclared.hidden = true;
 const document = {documentElement: {dataset: {endpoints: '[]'}}};
 const location = new URL('http://localhost/console');
@@ -57,6 +58,7 @@ const localStorage = {
 };
 let configuredEndpoint = new URL('/mcp', location.origin);
 let endpointDeclarations = [], endpointFields = [];
+let endpointOptions = {type: 'object', properties: {}};
 let client = null;
 const credentials = new ConsoleCredentials();
 let cleared = 0, oauthResets = 0, authEndpoint = 'previous', authSchemes = ['bearer'];
@@ -362,4 +364,54 @@ def test_custom_dialog_selection_uses_manual_url() -> None:
     assert.equal(selectedDeclaration(), null);
     assert.equal(endpointFields.length, 0);
     assert.equal(authenticationEndpoint().href, 'http://localhost/custom?raw=1');
+    """)
+
+
+def test_an_undeclared_endpoint_shows_the_built_in_options() -> None:
+    run(r"""
+    document.documentElement.dataset.endpointOptions = JSON.stringify({
+      type: 'object', properties: {
+        resources: {type: 'string', enum: ['native', 'tool']},
+        prompts: {type: 'string', enum: ['resource']},
+        extensions: {type: 'string', enum: ['native', 'core']},
+      },
+    });
+    declare([]);
+    page.endpoint.value = '/mcp?extensions=core&keep=1';
+    updateDeclaredEndpoint(new URL('/mcp?extensions=core&keep=1', location.origin));
+    assert.equal(selectedDeclaration(), null);
+    assert.deepEqual(endpointFields.map(input => input.dataset.name),
+      ['resources', 'prompts', 'extensions']);
+    assert.equal(field('extensions').value, JSON.stringify('core'));
+    assert.equal(field('prompts').value, '');
+    assert.equal(field('resources').value, '');
+    assert.equal(field('resources').tag, 'select');
+
+    // The fields apply only while the dialog shows them.
+    field('extensions').value = JSON.stringify('native');
+    assert.equal(authenticationEndpoint().href, 'http://localhost/mcp?extensions=core&keep=1');
+    page.authentication.open = true;
+    assert.equal(authenticationEndpoint().href, 'http://localhost/mcp?keep=1&extensions=native');
+
+    // An option without a value leaves the URL.
+    field('extensions').value = '';
+    field('resources').value = JSON.stringify('tool');
+    field('prompts').value = JSON.stringify('resource');
+    assert.equal(authenticationEndpoint().href,
+      'http://localhost/mcp?keep=1&resources=tool&prompts=resource');
+    """)
+
+
+def test_a_declared_endpoint_keeps_its_fields_before_the_options() -> None:
+    run(r"""
+    declare([{path: '/mcp', description: 'Declared endpoint', query: {
+      type: 'object', properties: {
+        org: {type: 'string', default: 'example.com'},
+        extensions: {type: 'string', enum: ['native', 'core']},
+      },
+    }}]);
+    assert.deepEqual(endpointFields.map(input => input.dataset.name), ['org', 'extensions']);
+    field('extensions').value = JSON.stringify('core');
+    assert.equal(authenticationEndpoint().href,
+      'http://localhost/mcp?org=example.com&extensions=core');
     """)

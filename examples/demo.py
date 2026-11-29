@@ -7,6 +7,10 @@ For manual model completions, open http://127.0.0.1:8080/console. Select
 "Can answer for a model", connect, and call "summarize". Enter the model
 completion in the dialog. Decline the request to test a refusal.
 
+The server installs the Skills extension. The directory examples/skills holds
+one skill. Each client finds it in the resource skills://list and reads its
+instructions at skill://demo-server/SKILL.md.
+
 Then, for a 2026-07-28 client:
     curl localhost:8080/mcp -H 'Content-Type: application/json' \\
         -H 'Accept: application/json, text/event-stream' \\
@@ -30,6 +34,7 @@ import asyncio
 import logging
 import sys
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 from aiohttp import web
 from pydantic import BaseModel
@@ -46,6 +51,7 @@ from aiohttp_tiny_mcp import (
     run_stdio,
 )
 from aiohttp_tiny_mcp.console import Console
+from aiohttp_tiny_mcp.extensions.skills import Skills
 from aiohttp_tiny_mcp.protocol.models import CompleteParams
 from aiohttp_tiny_mcp.storage.hub import NOTIFICATIONS, topic
 
@@ -88,6 +94,7 @@ registry = Registry(
 )
 registry.provide(Pool, POOL)
 registry.provide(User, current_user)
+registry.extension(Skills.from_directory(Path(__file__).parent / "skills"))
 
 
 class Add(BaseModel):

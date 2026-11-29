@@ -196,13 +196,15 @@ In tool-only mode, the server omits the native `resources` capability and reject
 native resource listing, reading, subscription, and completion requests. Resource
 notifications are disabled. Use both modes when the client needs subscriptions.
 
-The tool catalogue also lists [prompts](prompts.md#clients-without-native-prompts)
-as address templates. With native resources, add `prompts=resource` to include
-those templates in `resources/templates/list` and use `resources/read`.
+Add `prompts=resource` to put [prompt addresses](prompts.md#clients-without-native-prompts)
+in the resource catalogue. A client with native resources reads them with
+`resources/read`; a client with the resource tools reads them with
+`mcp_resources_read`.
 
-`Registry` reserves the tool names `mcp_resources_list` and `mcp_resources_read`
-and the `mcp-prompt:` scheme by default. Disable the feature to release those
-names and turn off the two compatibility query options:
+`Registry` reserves the tool names `mcp_resources_list` and `mcp_resources_read`,
+the names of the prompt tools, and the `prompt:` scheme by default. Disable the
+feature to release those names and turn off the `resources` and `prompts`
+query options:
 
 <!-- name: test_resource_tools_opt_out -->
 ```python
@@ -258,8 +260,8 @@ scopes add no resource-specific requirement; endpoint authentication still appli
 Scope checks run before the handler and its dependency providers. Resources and
 templates remain visible in their listing methods, including to callers who lack
 their scopes. Listing a resource does not authorize reading or subscribing to it.
-`Extension.resource(..., scopes=...)` applies the same requirements to canonical
-and legacy resource URIs. Record-level permissions remain application logic;
+`Extension.resource(..., scopes=...)` applies the same requirements to the
+resources of an extension. Record-level permissions remain application logic;
 see [Handler permissions](auth.md#handler-permissions).
 
 Denied reads, legacy subscriptions, and resource-template completions return
