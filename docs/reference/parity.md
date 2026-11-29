@@ -114,6 +114,16 @@ arguments or server configuration instead. SEP-2577 also marks the standalone
 roots wire API as deprecated in `2026-07-28`; the limited filesystem model is
 the reason for the omission across all revisions.
 
+**Replay of a `POST` response stream.** Only the `GET` stream is replayed. A
+dropped `POST` response is lost, as on `2026-07-28`, where
+[SEP-2575](https://modelcontextprotocol.io/specification/2026-07-28/changelog)
+removes replay. See
+[Resuming a stream](../deployment/transports.md#resuming-a-stream).
+
+**An aggregator of several servers.** One `Client` serves one server. The
+application opens one client for each server and gives each client a label.
+See [Several servers](../guide/client.md#several-servers).
+
 ## What costs something
 
 Two, worth knowing before you rely on them.
@@ -131,6 +141,15 @@ bounds it; the default is two minutes.
 
 `Registry` defaults to an in-memory session store and hub. With
 [shared backends](../deployment/stores.md), an interaction can span workers.
+
+## Telemetry
+
+This package does not include an OpenTelemetry integration, and that is not a
+gap. Attach telemetry with a [middleware](../guide/middlewares.md). A
+middleware runs around each call on every revision and every transport. It
+gets the operation, the target, the revision and the outcome of the call. See
+[Trace calls](../guide/middlewares.md#trace-calls) for an example that opens
+one span for each call.
 
 ## Client compatibility
 

@@ -361,6 +361,85 @@ mistyped address, a proxy error page and a gateway timeout look like, and
 address is named without its query, because a query may carry a credential and
 an exception message travels into logs.
 
+## Several servers
+
+One `Client` serves one server. To use several servers, open one client for
+each, and keep the clients in a `contextlib.AsyncExitStack`.
+
+The application gives each client a label. The server cannot do it: two
+connections to the same server with different credentials get the same
+`serverInfo` and the same tool names. The label makes each tool name unique.
+
+The clients can share the connections. A `Client` keeps its MCP session
+itself, so several clients can use one `aiohttp.ClientSession`. The
+`Authorization` header belongs to the `ClientSession`, thus clients with
+different credentials need one `ClientSession` each. These sessions can share
+one connector:
+
+<!-- name: async test_client_several_servers; fixtures: serve -->
+```python
+from contextlib import AsyncExitStack
+
+import aiohttp
+from pydantic import BaseModel
+
+from aiohttp_tiny_mcp import Client, Registry
+from aiohttp_tiny_mcp.auth import Authorization, Principal, StaticVerifier
+
+tokens = {"work-token": Principal(subject="work"), "home-token": Principal(subject="home")}
+registry = Registry(
+    "notes",
+    "1.0",
+    auth=Authorization(verifier=StaticVerifier(tokens), resource="https://mcp.example.com/mcp"),
+)
+
+
+class Nothing(BaseModel):
+    pass
+
+
+@registry.tool
+async def whoami(args: Nothing, principal: Principal) -> str:
+    """Name the account of the caller."""
+    return principal.subject
+
+
+url = await serve(registry)
+async with AsyncExitStack() as stack:
+    connector = await stack.enter_async_context(aiohttp.TCPConnector())
+
+    clients: dict[str, Client] = {}
+    for label, token in {"work": "work-token", "home": "home-token"}.items():
+        http_session = await stack.enter_async_context(
+            aiohttp.ClientSession(
+                connector=connector,
+                connector_owner=False,
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        )
+        client = await stack.enter_async_context(Client(url, session=http_session))
+        await client.initialize()
+        clients[label] = client
+
+    tools = {}
+    for label, client in clients.items():
+        for tool in await client.list_tools():
+            tools[f"{label}_{tool.name}"] = (client, tool.name)
+
+    client, name = tools["home_whoami"]
+    result = await client.call_tool(name, {})
+
+assert sorted(tools) == ["home_whoami", "work_whoami"]
+assert result.content[0].text == "home"
+```
+
+Give `call_tool` the name that the server uses, not the label. The client
+finds the definition of the tool by that name.
+
+A `Client` does not close a `ClientSession` that it got from the caller. A
+shared `ClientSession` also shares its cookie jar, so do not share it between
+credentials of a server that keeps them in cookies.
+
 ## Over stdio
 
 `StdioClient.spawn` starts a subprocess and talks to its standard input and
