@@ -241,7 +241,12 @@ class Endpoint:
         log.debug("adding the MCP routes to %r", app)
         app[MCP_ENDPOINT] = self
         app.add_routes(self.routes(path, name=name))
+        app.on_shutdown.append(self.closing)
         return app
+
+    async def closing(self, app: web.Application) -> None:
+        """Stop the work of the registry when the application stops."""
+        await self.registry.aclose()
 
     def app(
         self, path: str = "/mcp", *, mask_tokens_in_logs: bool = True, **kw: Any

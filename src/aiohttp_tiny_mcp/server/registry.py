@@ -26,6 +26,7 @@ from .resource_tools import (
     resource_tool_specs,
 )
 from .specs import Bound, PromptSpec, ResourceSpec, ToolSpec
+from .task_records import TaskRecords
 
 
 class Registry:
@@ -91,6 +92,8 @@ class Registry:
         self.completer: Bound | None = None
         self.providers: dict[type, Any] = {}
         self.extensions: dict[str, ExtensionSpec] = {}
+        #: The task records, set when the Tasks extension is installed.
+        self.task_records: TaskRecords | None = None
 
     @property
     def auth(self) -> Authentication | tuple[Authentication, ...] | None:
@@ -202,6 +205,22 @@ class Registry:
         }
 
     @property
+    def tasks(self) -> TaskRecords:
+        """The task records of the installed Tasks extension."""
+        if self.task_records is None:
+            raise RuntimeError("install the Tasks extension first: registry.extension(Tasks())")
+        return self.task_records
+
+    async def aclose(self) -> None:
+        """Stop the work that this registry runs in the process.
+
+        The transports call this when they stop. It cancels the task
+        coroutines that `Exchange.create_task` started here.
+        """
+        if self.task_records is not None:
+            await self.task_records.aclose()
+
+    @property
     def broadcasts(self) -> frozenset[str]:
         """Every notification method some installed extension may broadcast."""
         return frozenset(self.topic_fields)
@@ -299,6 +318,11 @@ class Registry:
                 raise TypeError(
                     f"{spec.name}: scopes were declared, but this registry has no auth= -- "
                     f"a scope nothing verifies is a check that never runs"
+                )
+            if spec.task and self.task_records is None:
+                raise TypeError(
+                    f"{spec.name}: the tool returns a task, but this registry has no Tasks "
+                    f"extension -- call registry.extension(Tasks()) first"
                 )
             self.check(spec.name, spec.bound)
             if spec.name in self.tools or spec.name in self.extension_tools:

@@ -112,9 +112,13 @@ but stdio emits individual response lines rather than one response array.
 Use individual requests over stdio. Streamable HTTP supports batch envelopes
 for that revision.
 
-**Built-in Tasks and MCP Apps implementations.** The generic extension API and
+**A built-in MCP Apps implementation.** The generic extension API and the
 Skills loader are available; see [Extensions and skills](../guide/extensions.md).
-That API does not implement Tasks lifecycle rules or MCP Apps rendering.
+That API does not implement MCP Apps rendering.
+
+**Parts of the Tasks extension.** [Tasks](../guide/tasks.md) have creation,
+polling and cancellation. Input for a task in progress (`tasks/update`), task
+notifications, and the experimental Tasks of `2025-11-25` are not implemented.
 
 **Inbound progress notifications.** The server emits `notifications/progress`
 and never consumes one. A client reports progress only against a request that

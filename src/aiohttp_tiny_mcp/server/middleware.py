@@ -19,7 +19,13 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 
-from aiohttp_tiny_mcp.protocol.core import Failure, FailureKind, Outcome, Rejected
+from aiohttp_tiny_mcp.protocol.core import (
+    Failure,
+    FailureKind,
+    Outcome,
+    Rejected,
+    failure_text,
+)
 
 from .exchange import Exchange
 
@@ -55,7 +61,7 @@ def chain(middlewares: Sequence[Middleware], handler: Handler) -> Handler:
         except Rejected as e:
             return e.failure
         except Exception as e:  # noqa: BLE001 -- last resort, as for a handler
-            return Failure(FailureKind.INTERNAL, f"{type(e).__name__}: {e}")
+            return Failure(FailureKind.INTERNAL, failure_text(e))
 
     return guarded
 

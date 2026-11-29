@@ -25,6 +25,7 @@ from aiohttp_tiny_mcp.protocol.core import (
     Preamble,
     Rejected,
     Value,
+    failure_text,
 )
 from aiohttp_tiny_mcp.protocol.models import serialized
 from aiohttp_tiny_mcp.protocol.selection import AdapterSet
@@ -304,6 +305,7 @@ class SseEndpoint:
         """End the requests still in flight. Call this where `setup` was not used."""
         await stop(*self.running)
         self.running.clear()
+        await self.registry.aclose()
 
     async def serve(
         self,
@@ -340,7 +342,7 @@ class SseEndpoint:
             outcome = await self.dispatcher.run(ex)
         except Exception as e:  # noqa: BLE001 -- a failed call must still answer
             log.exception("sse request failed")
-            outcome = Failure(FailureKind.INTERNAL, f"{type(e).__name__}: {e}")
+            outcome = Failure(FailureKind.INTERNAL, failure_text(e))
 
         if item.operation is Operation.DESCRIBE and isinstance(outcome, Value):
             negotiated = getattr(outcome.result, "protocol_version", None)

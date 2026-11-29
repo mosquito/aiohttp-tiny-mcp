@@ -189,6 +189,8 @@ async def serve_stdio(
             tasks.append(task)
         with suppress(Exception):
             await stop(*tasks)
+        with suppress(Exception):
+            await registry.aclose()
 
 
 async def stdin_reader() -> asyncio.StreamReader:

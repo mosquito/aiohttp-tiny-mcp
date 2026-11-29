@@ -23,6 +23,7 @@ from aiohttp_tiny_mcp.protocol.core import (
     Outcome,
     Rejected,
     Value,
+    failure_text,
 )
 from aiohttp_tiny_mcp.protocol.models import (
     CallToolResult,
@@ -44,6 +45,7 @@ from aiohttp_tiny_mcp.protocol.models import (
     ResultModel,
     SetLevelParams,
     SubscribeParams,
+    TaskHandle,
     TextContent,
     TextResourceContents,
     ToolDef,
@@ -69,6 +71,7 @@ from .resource_tools import (
 )
 from .specs import ToolSpec
 from .subscriptions import listen, subscribe, unsubscribe
+from .task_tools import handle_result, task_forms
 
 
 def prompt_result(value: Any) -> GetPromptResult:
@@ -134,7 +137,7 @@ class Dispatcher:
         except Rejected as e:
             outcome = e.failure
         except Exception as e:  # noqa: BLE001 -- last resort, see the per-operation handlers
-            outcome = Failure(FailureKind.INTERNAL, f"{type(e).__name__}: {e}")
+            outcome = Failure(FailureKind.INTERNAL, failure_text(e))
 
         if isinstance(outcome, NeedsInput):
             outcome = await protect_request_state(ex.call, outcome, self.request_state)
@@ -371,16 +374,27 @@ class Dispatcher:
         if "tool" in prompt_modes(self.registry, ex.request):
             specs.update(self.registry.prompt_tool_specs)
         specs.update(extension_tools(self.registry, ex))
-        tools: list[ToolDef] = [
-            d for spec in specs.values() if (d := ex.adapter.describe_tool(spec)) is not None
-        ]
+        forms = task_forms(self.registry, ex)
+        tools: list[ToolDef] = []
+        for spec in specs.values():
+            definition = ex.adapter.describe_tool(spec)
+            if definition is None or (spec.task and not forms.available):
+                continue
+            if spec.task and forms.native:
+                # This client gets the final result through the task, not the handle.
+                definition = definition.model_copy(
+                    update={"output_schema": spec.task_output_schema}
+                )
+            tools.append(definition)
         tools.sort(key=lambda item: item.name)
         found = self.paged(ex, tools, lambda item: item.name)
         if isinstance(found, Failure):
             return found
         shown, next_cursor = found
         result = ListToolsResult(tools=shown, next_cursor=next_cursor)
-        if tools_depend_on_the_client(self.registry, ex):
+        if tools_depend_on_the_client(self.registry, ex) or (
+            self.registry.task_records is not None and ex.adapter.supports_extensions
+        ):
             # A shared cache must not give this list to a client with other declarations.
             result = result.model_copy(update={"ttl_ms": 0, "cache_scope": "private"})
         return Value(result=result)
@@ -393,12 +407,23 @@ class Dispatcher:
             spec = self.registry.prompt_tool_specs.get(ex.call.target or "")
         if spec is None:
             spec = extension_tools(self.registry, ex).get(ex.call.target or "")
-        if spec is None or ex.adapter.describe_tool(spec) is None:
+        forms = task_forms(self.registry, ex)
+        if (
+            spec is None
+            or ex.adapter.describe_tool(spec) is None
+            or (spec.task and not forms.available)
+        ):
             return Failure(FailureKind.UNKNOWN_TARGET, f"unknown tool: {ex.call.target}")
         if (refused := refusal(spec, ex.principal)) is not None:
             return Value(result=CallToolResult.failure(refused))
+        ex.task_call = spec.task
         try:
-            value = await spec.bound.call(dict(ex.call.arguments), ex)
+            try:
+                value = await spec.bound.call(dict(ex.call.arguments), ex)
+            except BaseException:
+                # The call does not return a handle, thus no client can read these tasks.
+                await ex.drop_tasks()
+                raise
         except ValidationError as e:
             return Value(result=CallToolResult.failure(f"invalid arguments:\n{e}"))
         except NeedInput:
@@ -408,8 +433,21 @@ class Dispatcher:
             # the reply is a JSON-RPC error rather than a result the model reads.
             raise
         except Exception as e:  # noqa: BLE001 -- tool faults are results, not RPC errors
-            return Value(result=CallToolResult.failure(f"{type(e).__name__}: {e}"))
-        return Value(result=CallToolResult.of(value))
+            return Value(result=CallToolResult.failure(failure_text(e)))
+        if not spec.task:
+            return Value(result=CallToolResult.of(value))
+        if not isinstance(value, TaskHandle) or value.task_id not in ex.run_tasks:
+            await ex.drop_tasks()
+            return Value(
+                result=CallToolResult.failure(
+                    f"{spec.name} must return the handle of a task that this call created"
+                )
+            )
+        await ex.drop_tasks(keep=value.task_id)
+        if forms.native:
+            created = ExtensionResult.model_validate({**value.wire(), "resultType": "task"})
+            return Value(result=created)
+        return Value(result=handle_result(value, ex))
 
     async def list_resources(self, ex: Exchange, *, params: ListParams | None = None) -> Outcome:
         defs: list[ResourceDef] = [

@@ -424,11 +424,11 @@ validation, dependency injection, and the registration of resources and tools.
 On older revisions, the viewer displays the resources and the tools without
 interpreting them as extensions.
 
-Registering an identifier does not implement that extension's behavior:
+Tasks have their own implementation; see [Tasks](tasks.md). For the other
+extensions, registering an identifier does not implement the behavior:
 
 | Extension | Additional work required |
 | --- | --- |
-| [Tasks](https://modelcontextprotocol.io/extensions/tasks/overview) | Durable jobs, capability checks, polling, input handling, and cancellation. Custom method results preserve `resultType: "task"`. The core tool path still coerces returns to `CallToolResult`; returning Tasks from `tools/call` needs additional integration. |
 | [Apps](https://modelcontextprotocol.io/extensions/apps/overview) | HTML resources, tool UI metadata, CSP, and a host bridge. The viewer does not implement an Apps iframe host; the tool decorator has no `_meta` registration option. |
 | [OAuth Client Credentials](https://modelcontextprotocol.io/extensions/auth/oauth-client-credentials) | An authorization server, client registration, token acquisition/renewal, and token validation. The library's HTTP authorization hooks do not implement the grant. |
 | [Enterprise-Managed Authorization](https://modelcontextprotocol.io/extensions/auth/enterprise-managed-authorization) | IdP trust, ID-JAG issuance/exchange, identity mapping, and policy enforcement. Capability declarations do not perform those flows. |

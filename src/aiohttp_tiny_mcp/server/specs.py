@@ -23,6 +23,7 @@ from aiohttp_tiny_mcp.protocol.models import (
     PromptDef,
     ResourceDef,
     ResourceTemplateDef,
+    TaskHandle,
     TextResourceContents,
     ToolDef,
     cache_ttl_milliseconds,
@@ -82,6 +83,19 @@ class Bound(Model):
             and not issubclass(self.returns, CallToolResult)
         )
 
+    @property
+    def returns_task(self) -> bool:
+        """Tell if the handler declares a task as its return value."""
+        return isinstance(self.returns, type) and issubclass(self.returns, TaskHandle)
+
+    @property
+    def task_result(self) -> Any:
+        """The declared result of the task, or None where the annotation has none."""
+        if not self.returns_task:
+            return None
+        args = self.returns.__pydantic_generic_metadata__["args"]
+        return args[0] if args else None
+
     async def call(self, arguments: dict[str, Any], ex: Resolver) -> Any:
         args = self.args_model.model_validate(arguments)
         async with ex.scope():
@@ -101,6 +115,10 @@ class ToolSpec(Model):
     bound: Bound
     input_schema: dict[str, Any]
     output_schema: dict[str, Any] | None = None
+    #: True for a tool that returns a task. `output_schema` is then the schema
+    #: of the handle, and `task_output_schema` is the schema of the final result.
+    task: bool = False
+    task_output_schema: dict[str, Any] | None = None
     header_params: tuple[tuple[tuple[str, ...], str], ...] = ()
     annotations: Mapping[str, Any] = Field(default_factory=dict)
     scopes: frozenset[str] = Field(default_factory=frozenset)
@@ -141,13 +159,32 @@ class ToolSpec(Model):
             icons=expand_icons(icons),
             bound=bound,
             input_schema=schema,
-            output_schema=json_schema(bound.returns) if bound.structured else None,
+            output_schema=cls.declared_output(bound),
+            task=bound.returns_task,
+            task_output_schema=cls.declared_task_output(bound),
             header_params=header_params(schema),
             annotations=dict(annotations or {}),
             scopes=frozenset(scopes or ()),
             min_revision=min_revision,
             streaming=streaming,
         )
+
+    @staticmethod
+    def declared_output(bound: Bound) -> dict[str, Any] | None:
+        if bound.returns_task:
+            return json_schema(TaskHandle)
+        return json_schema(bound.returns) if bound.structured else None
+
+    @staticmethod
+    def declared_task_output(bound: Bound) -> dict[str, Any] | None:
+        result = bound.task_result
+        if (
+            isinstance(result, type)
+            and issubclass(result, BaseModel)
+            and not issubclass(result, CallToolResult)
+        ):
+            return json_schema(result)
+        return None
 
     def definition(self, schema: dict[str, Any], output_schema: dict[str, Any] | None) -> ToolDef:
         return ToolDef(

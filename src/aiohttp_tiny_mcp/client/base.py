@@ -252,6 +252,10 @@ class BaseClient(ABC):
             "method": method,
             "params": params.wire(),
         }
+        if name is None and method.startswith("tasks/"):
+            # A task method mirrors the task id in the name header.
+            task_id = envelope["params"].get("taskId")
+            name = task_id if isinstance(task_id, str) else None
         body = None
         async for frame in self.exchange(envelope, method=method, name=name):
             if self.answers(frame, envelope["id"]):
@@ -339,7 +343,8 @@ class BaseClient(ABC):
             input_responses=input_responses,
             request_state=request_state,
         )
-        if needs_input:
+        if needs_input or result.get("resultType") == "task":
+            # A task or a request for input is returned as it arrived.
             return result
         return CallToolResult.model_validate(result)
 

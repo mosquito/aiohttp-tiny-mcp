@@ -7,9 +7,11 @@ For manual model completions, open http://127.0.0.1:8080/console. Select
 "Can answer for a model", connect, and call "summarize". Enter the model
 completion in the dialog. Decline the request to test a refusal.
 
-The server installs the Skills extension. The directory examples/skills holds
+The server installs two extensions. Skills: the directory examples/skills holds
 one skill. Each client finds it in the resource skills://list and reads its
-instructions at skill://demo-server/SKILL.md.
+instructions at skill://demo-server/SKILL.md. Tasks: call "build_report" to get
+a task that takes some seconds, then read it with tasks/get or with the tool
+"mcp_task_get".
 
 Then, for a 2026-07-28 client:
     curl localhost:8080/mcp -H 'Content-Type: application/json' \\
@@ -46,12 +48,14 @@ from aiohttp_tiny_mcp import (
     MemoryHub,
     MemorySessionStore,
     Registry,
+    TaskHandle,
     elicit,
     namespace,
     run_stdio,
 )
 from aiohttp_tiny_mcp.console import Console
 from aiohttp_tiny_mcp.extensions.skills import Skills
+from aiohttp_tiny_mcp.extensions.tasks import Tasks
 from aiohttp_tiny_mcp.protocol.models import CompleteParams
 from aiohttp_tiny_mcp.storage.hub import NOTIFICATIONS, topic
 
@@ -95,6 +99,8 @@ registry = Registry(
 registry.provide(Pool, POOL)
 registry.provide(User, current_user)
 registry.extension(Skills.from_directory(Path(__file__).parent / "skills"))
+# Install Tasks before the tool that returns a task.
+registry.extension(Tasks())
 
 
 class Add(BaseModel):
@@ -264,6 +270,28 @@ async def slow_count(args: Add, ex: Exchange) -> str:
         await asyncio.sleep(0.05)
     await ex.log("info", "done", logger="slow_count")
     return f"counted {args.b - args.a}"
+
+
+class ReportRequest(BaseModel):
+    pages: int = 5
+
+
+class Report(BaseModel):
+    pages: int
+    words: int
+
+
+async def write_report(pages: int) -> Report:
+    """Write one page each second. This runs after the call returned."""
+    for _ in range(pages):
+        await asyncio.sleep(1)
+    return Report(pages=pages, words=pages * 250)
+
+
+@registry.tool(icons=[Icons.HOURGLASS_HALF])
+async def build_report(args: ReportRequest, ex: Exchange) -> TaskHandle[Report]:
+    """Write a report as a task. Read the result later with the task id."""
+    return await ex.create_task(write_report(args.pages))
 
 
 @web.middleware

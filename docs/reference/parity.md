@@ -26,6 +26,7 @@ This page is that claim, stated precisely.
 | Extension discovery | `server/discover` | no | no | no | no |
 | **Extension tools** | by declaration | always | always | always | always |
 | Skill files | `skill://...` | same | same | same | same |
+| **Tasks** | native, or tools | `mcp_task_*` tools | same | same | same |
 
 Rows in bold are the ones where the mechanism differs but the application code
 does not. Everything else is either present everywhere or a property of the
@@ -36,6 +37,11 @@ revision: pushed on the call's stream where there is one, and carried in the
 result on `2026-07-28`, which restarts the handler with the answer. The adapter
 chooses the channel; the handler uses the same API. A client that declared no
 `sampling` wire capability is refused with the capability it needs.
+
+**Tasks.** A tool that returns `TaskHandle[...]` gives a task on every
+revision. A client that declares the Tasks extension on `2026-07-28` reads it
+with `tasks/get`. Each other client reads it with the tool `mcp_task_get`. See
+[Tasks](../guide/tasks.md).
 
 ## What is genuinely lost
 
