@@ -106,18 +106,17 @@ try:
     import aiohttp
     from aiohttp import encode_basic_auth
 
-    headers = {"Authorization": encode_basic_auth("first", "example-password")}
-    async with aiohttp.ClientSession(headers=headers) as http:
-        async with Client(url, adapter, session=http) as client:
+    async with aiohttp.ClientSession() as http:
+        headers = {"Authorization": encode_basic_auth("first", "example-password")}
+        async with Client(url, adapter, session=http, headers=headers) as client:
             await client.initialize()
             handle = (await client.call_tool("open_box", {})).content[0].text
             mine = await client.call_tool("read_box", {"handle": handle})
             assert mine.content[0].text == "kept"
 
-    # The very same handle, from another tenant.
-    headers = {"Authorization": encode_basic_auth("second", "example-password")}
-    async with aiohttp.ClientSession(headers=headers) as http:
-        async with Client(url, adapter, session=http) as client:
+        # The very same handle, from another tenant.
+        headers = {"Authorization": encode_basic_auth("second", "example-password")}
+        async with Client(url, adapter, session=http, headers=headers) as client:
             await client.initialize()
             theirs = await client.call_tool("read_box", {"handle": handle})
             assert theirs.content[0].text == "unreachable"

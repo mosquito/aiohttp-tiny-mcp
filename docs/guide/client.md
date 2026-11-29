@@ -245,6 +245,8 @@ client = Client(
 on the revision. See [Asking the user](asking.md#the-clients-side).
 `on_completion` handles model requests and declares the sampling capability.
 See [Model completions](asking.md#completions-asking-the-clients-model).
+`headers` adds headers to each request, for example a credential. See
+[Sending credentials](auth.md#sending-credentials).
 
 ## Calls
 
@@ -370,11 +372,8 @@ The application gives each client a label. The server cannot do it: two
 connections to the same server with different credentials get the same
 `serverInfo` and the same tool names. The label makes each tool name unique.
 
-The clients can share the connections. A `Client` keeps its MCP session
-itself, so several clients can use one `aiohttp.ClientSession`. The
-`Authorization` header belongs to the `ClientSession`, thus clients with
-different credentials need one `ClientSession` each. These sessions can share
-one connector:
+The clients can share one `aiohttp.ClientSession`. Each `Client` keeps its
+own MCP session and its own headers, so the credentials do not mix:
 
 <!-- name: async test_client_several_servers; fixtures: serve -->
 ```python
@@ -406,20 +405,14 @@ async def whoami(args: Nothing, principal: Principal) -> str:
 
 url = await serve(registry)
 async with AsyncExitStack() as stack:
-    connector = await stack.enter_async_context(aiohttp.TCPConnector())
+    http_session = await stack.enter_async_context(aiohttp.ClientSession())
 
     clients: dict[str, Client] = {}
     for label, token in {"work": "work-token", "home": "home-token"}.items():
-        http_session = await stack.enter_async_context(
-            aiohttp.ClientSession(
-                connector=connector,
-                connector_owner=False,
-                headers={"Authorization": f"Bearer {token}"},
-            )
-        )
-        client = await stack.enter_async_context(Client(url, session=http_session))
-        await client.initialize()
-        clients[label] = client
+        headers = {"Authorization": f"Bearer {token}"}
+        client = Client(url, session=http_session, headers=headers)
+        clients[label] = await stack.enter_async_context(client)
+        await clients[label].initialize()
 
     tools = {}
     for label, client in clients.items():

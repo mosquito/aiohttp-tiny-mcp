@@ -173,11 +173,12 @@ async def over_http(
     import aiohttp
 
     async with serving(registry) as url:
-        async with aiohttp.ClientSession(headers=dict(headers or {})) as session:
+        async with aiohttp.ClientSession() as session:
             async with Client(
                 url,
                 pick(adapter),
                 session=session,
+                headers=headers,
                 on_ask=on_ask or answering(answers),
                 on_completion=on_completion or completing(completion),
             ) as client:
