@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import AsyncExitStack
@@ -11,6 +12,8 @@ import redis
 from aiohttp.log import access_logger
 from aiohttp.test_utils import TestClient, TestServer
 from pydantic import BaseModel, Field
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 
 from aiohttp_tiny_mcp import (  # noqa: E402
     Endpoint,
@@ -26,7 +29,7 @@ from aiohttp_tiny_mcp.access_log import TokenQueryFilter
 from aiohttp_tiny_mcp.protocol.models import CompleteParams
 from aiohttp_tiny_mcp.protocol.selection import AdapterSet
 from aiohttp_tiny_mcp.testing import serving
-from tests.helpers import POSTGRES_URL, REDIS_URL, missing
+from tests.helpers import docker, wait_for_service
 
 
 class Add(BaseModel):
@@ -65,9 +68,7 @@ BACKENDS = ["memory", "sqlite", "redis", "postgres"]
 
 
 @pytest.fixture(params=BACKENDS)
-async def store_and_hub(
-    request, tmp_path, redis_url_or_none, postgres_url_or_none
-) -> AsyncIterator[tuple]:
+async def store_and_hub(request, tmp_path) -> AsyncIterator[tuple]:
     """A store and a hub of the kind this parameter names.
 
     Sessions have unguessable ids and topics carry the namespace, so runs on a
@@ -89,21 +90,18 @@ async def store_and_hub(
             await storage.close()
         return
     if kind == "redis":
-        if redis_url_or_none is None:
-            missing("redis", REDIS_URL)
         from aiohttp_tiny_mcp.storage.redis import RedisHub, RedisSessionStore, RedisStorage
 
-        pool = RedisStorage.from_url(redis_url_or_none, prefix=f"mcptest:{uuid.uuid4().hex[:12]}")
+        url = request.getfixturevalue("redis_url")
+        pool = RedisStorage.from_url(url, prefix=f"mcptest:{uuid.uuid4().hex[:12]}")
         try:
             yield RedisSessionStore(pool), RedisHub(pool)
         finally:
             await pool.close()
         return
-    if postgres_url_or_none is None:
-        missing("postgres", POSTGRES_URL)
     from aiohttp_tiny_mcp.storage.postgres import PostgresHub, PostgresSessionStore, PostgresStorage
 
-    pool = PostgresStorage.from_url(postgres_url_or_none)
+    pool = PostgresStorage.from_url(request.getfixturevalue("postgres_url"))
     try:
         yield PostgresSessionStore(pool), PostgresHub(pool)
     finally:
@@ -292,23 +290,32 @@ async def real_server_url(registry: Registry) -> AsyncIterator[str]:
 
 
 @pytest.fixture(scope="session")
-def redis_url_or_none() -> str | None:
-    """A reachable Redis, or None. For tests that only partly need one."""
-    try:
-        redis.Redis.from_url(REDIS_URL, socket_connect_timeout=0.5).ping()
-    except redis.RedisError:
-        return None
-    return REDIS_URL
+def redis_url() -> Iterator[str]:
+    if "REDIS_URL" in os.environ:
+        yield os.environ["REDIS_URL"]
+        return
+    with docker(image="redis:7-alpine", publish=6379) as port:
+        url = f"redis://127.0.0.1:{port}"
+        with redis.Redis.from_url(
+            url, socket_connect_timeout=1, socket_timeout=1, retry=Retry(NoBackoff(), 0)
+        ) as client:
+            wait_for_service(client.ping, redis.RedisError, "Redis")
+        yield url
 
 
 @pytest.fixture(scope="session")
-def postgres_url_or_none() -> str | None:
-    """A reachable PostgreSQL, or None. For tests that only partly need one."""
-    try:
-        psycopg.connect(POSTGRES_URL, connect_timeout=2).close()
-    except psycopg.Error:
-        return None
-    return POSTGRES_URL
+def postgres_url() -> Iterator[str]:
+    if "POSTGRES_URL" in os.environ:
+        yield os.environ["POSTGRES_URL"]
+        return
+    with docker(
+        image="postgres:17-alpine", publish=5432, env=("POSTGRES_USER=mcp", "POSTGRES_PASSWORD=mcp")
+    ) as port:
+        url = f"postgresql://mcp:mcp@127.0.0.1:{port}/mcp"
+        wait_for_service(
+            lambda: psycopg.connect(url, connect_timeout=2).close(), psycopg.Error, "PostgreSQL"
+        )
+        yield url
 
 
 @pytest.fixture

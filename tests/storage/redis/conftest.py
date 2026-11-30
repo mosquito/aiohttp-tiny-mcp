@@ -6,7 +6,6 @@ from collections.abc import AsyncIterator
 import pytest
 
 from aiohttp_tiny_mcp.storage.redis import RedisHub, RedisSessionStore, RedisStorage
-from tests.helpers import REDIS_URL, missing
 
 
 @pytest.fixture
@@ -42,14 +41,3 @@ def store(storage, prefix) -> RedisSessionStore:
 @pytest.fixture
 def hub(storage, prefix) -> RedisHub:
     return RedisHub(storage, prefix=prefix)
-
-
-@pytest.fixture
-def redis_url(redis_url_or_none) -> str:
-    """A reachable Redis, or a skipped test.
-
-    docker run -d -p 6379:6379 redis:7-alpine
-    """
-    if redis_url_or_none is None:
-        missing("redis", REDIS_URL)
-    return redis_url_or_none
