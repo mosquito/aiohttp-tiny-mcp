@@ -206,7 +206,7 @@ class SseEndpoint:
             accepted = wanted(
                 request_capabilities(self.registry, adapter, request),
                 session,
-                self.registry.broadcasts,
+                self.registry.open_broadcasts,
             )
             if "resourceSubscriptions" in accepted:
                 accepted["resourceSubscriptions"] = [

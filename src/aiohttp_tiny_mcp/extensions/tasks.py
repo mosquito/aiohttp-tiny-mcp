@@ -7,17 +7,21 @@ from typing import Any
 from aiohttp_tiny_mcp.extensions import Extension, ExtensionResult
 from aiohttp_tiny_mcp.icons import Icons
 from aiohttp_tiny_mcp.protocol.core import Failure, FailureKind, Rejected
-from aiohttp_tiny_mcp.protocol.models import Hint, Model, TaskStatus
+from aiohttp_tiny_mcp.protocol.models import Hint, Model
 from aiohttp_tiny_mcp.server.exchange import Exchange
 from aiohttp_tiny_mcp.server.extension_tools import declares
-from aiohttp_tiny_mcp.server.task_records import TaskNotFound, TaskRecords, positive
+from aiohttp_tiny_mcp.server.task_records import TaskNotFound, TaskRecord, TaskRecords, positive
 from aiohttp_tiny_mcp.server.task_tools import (
     TASKS_EXTENSION,
     mcp_task_cancel,
     mcp_task_get,
     owner_of,
 )
+from aiohttp_tiny_mcp.storage.namespaces import namespace
 from aiohttp_tiny_mcp.storage.sessions import SessionStore
+
+#: The notification that carries the state of a task after each write.
+TASK_NOTIFICATION = "notifications/tasks"
 
 
 class TaskParams(Model):
@@ -48,12 +52,7 @@ async def get_task(args: TaskParams, ex: Exchange) -> ExtensionResult:
         record = await ex.registry.tasks.read(args.task_id, owner_of(ex))
     except TaskNotFound:
         raise not_found(args.task_id) from None
-    state: dict[str, Any] = record.handle().wire()
-    if record.status is TaskStatus.COMPLETED:
-        state["result"] = dict(record.result or {})
-    elif record.status is TaskStatus.FAILED:
-        state["error"] = dict(record.error or {})
-    return ExtensionResult.model_validate(state)
+    return ExtensionResult.model_validate(record.state())
 
 
 async def cancel_task(args: TaskParams, ex: Exchange) -> ExtensionResult:
@@ -64,6 +63,20 @@ async def cancel_task(args: TaskParams, ex: Exchange) -> ExtensionResult:
     except TaskNotFound:
         raise not_found(args.task_id) from None
     return ExtensionResult()
+
+
+async def accept_tasks(task_ids: list[str], ex: Exchange) -> list[str]:
+    """Select the tasks that this listener can read."""
+    require_declaration(ex)
+    owner = owner_of(ex)
+    accepted: list[str] = []
+    for task_id in task_ids:
+        try:
+            await ex.registry.tasks.read(task_id, owner)
+        except TaskNotFound:
+            continue
+        accepted.append(task_id)
+    return accepted
 
 
 class Tasks(Extension):
@@ -94,17 +107,27 @@ class Tasks(Extension):
         self.max_wait = positive("max_wait", max_wait)
         self.method("tasks/get", get_task)
         self.method("tasks/cancel", cancel_task)
+        self.notification(TASK_NOTIFICATION, topic="taskId", listen="taskIds", accept=accept_tasks)
         if tools:
             self.tool(mcp_task_get, annotations=Hint.READ_ONLY, icons=[Icons.HOURGLASS_HALF])
             self.tool(mcp_task_cancel, icons=[Icons.XMARK])
 
     def attach(self, registry: Any) -> None:
+        async def announce(record: TaskRecord) -> None:
+            # The writer can be outside the request that created the task.
+            token = namespace.set(record.namespace)
+            try:
+                await registry.broadcast(TASK_NOTIFICATION, record.state())
+            finally:
+                namespace.reset(token)
+
         registry.task_records = TaskRecords(
             self.store if self.store is not None else registry.session_store,
             retention=self.retention,
             poll_interval=self.poll_interval,
             max_wait=self.max_wait,
+            announce=announce,
         )
 
 
-__all__ = ["TASKS_EXTENSION", "Tasks"]
+__all__ = ["TASKS_EXTENSION", "TASK_NOTIFICATION", "Tasks"]

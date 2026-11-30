@@ -135,6 +135,43 @@ header, or with a different value, gets HTTP 400.
 A request for `tasks/get` or `tasks/cancel` from a client that did not declare
 the extension gets error `-32021`. An unknown task id gets error `-32602`.
 
+### Listen for the state of a task
+
+A client does not have to poll. It sends the ids of its tasks below `taskIds`
+in `subscriptions/listen`, and the server sends `notifications/tasks` after
+each write to one of these tasks. The notification carries the state that
+`tasks/get` returns at that moment. The bundled `Client` sends the ids with
+`extra=`.
+
+<!-- name: async test_tasks; fixtures: serve -->
+```python
+async with Client(url, modern, extensions={TASKS_EXTENSION: {}}) as client:
+    created = await client.call_tool("build_archive", {"year": 2025})
+    task_id = created["taskId"]
+
+    stream = client.listen(extra={"taskIds": [task_id]})
+    reading = asyncio.ensure_future(stream.__anext__())
+    while not client.accepted:
+        await asyncio.sleep(0.01)
+    assert client.accepted == {"taskIds": [task_id]}
+
+    await on_worker_reply(task_id, Report(year=2025, pages=40))
+    change = await reading
+    await stream.aclose()
+
+assert change["method"] == "notifications/tasks"
+assert change["params"]["status"] == "completed"
+assert change["params"]["result"]["structuredContent"] == {"year": 2025, "pages": 40}
+```
+
+The acknowledgement lists the tasks that the server accepted. It keeps only
+the tasks that exist and that the caller owns. A request with `taskIds` from a
+client that did not declare the extension gets error `-32021`.
+
+The notification goes through the hub. Thus a listener gets the write of a
+different server process. Clients of the older revisions do not get it: they
+poll.
+
 ## What other clients get
 
 Clients of the older revisions, and clients of `2026-07-28` that do not
@@ -266,5 +303,4 @@ until the record expires.
 ## What is not included
 
 - Input for a task in progress: `tasks/update` and the `input_required` state.
-- Task notifications through `subscriptions/listen`. A client polls.
 - The experimental Tasks of `2025-11-25`. Clients of that revision use the tools.

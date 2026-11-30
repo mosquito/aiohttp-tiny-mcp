@@ -390,6 +390,7 @@ class BaseClient(ABC):
         prompts_changed: bool = False,
         resources_changed: bool = False,
         methods: Sequence[str | MethodFilter | Mapping[str, Any]] = (),
+        extra: Mapping[str, Any] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Yield changes until cancelled, via a request stream or legacy resource subscriptions.
 
@@ -398,6 +399,10 @@ class BaseClient(ABC):
         the same shape will do) for the topics of a multicast. A legacy
         stream carries every broadcast the server declares, so there it is
         not sent.
+
+        `extra` adds the listen keys of extensions to the request, for
+        example `{"taskIds": [task_id]}` for the Tasks extension. A legacy
+        stream does not carry these notifications, so there it is not sent.
         """
         wanted = ListenNotifications(
             tools_list_changed=tools_changed,
@@ -408,6 +413,7 @@ class BaseClient(ABC):
                 entry if isinstance(entry, str | MethodFilter) else MethodFilter(**entry)
                 for entry in methods
             ],
+            **dict(extra or {}),
         )
         method = self.adapter.method_for(Operation.LISTEN)
         if method is not None:

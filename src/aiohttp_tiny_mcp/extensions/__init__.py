@@ -7,10 +7,14 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiohttp_tiny_mcp.protocol.models import ResultModel
 from aiohttp_tiny_mcp.server.specs import Bound, ResourceSpec, ToolSpec
+
+if TYPE_CHECKING:
+    # The exchange imports the adapters, and the adapters import this module.
+    from aiohttp_tiny_mcp.server.exchange import Exchange
 
 RESERVED_NOTIFICATIONS = frozenset(
     {
@@ -26,6 +30,28 @@ RESERVED_NOTIFICATIONS = frozenset(
         "notifications/tools/list_changed",
     }
 )
+
+#: The keys that the protocol and this library own in the filter of `subscriptions/listen`.
+RESERVED_LISTEN_KEYS = frozenset(
+    {
+        "methods",
+        "promptsListChanged",
+        "resourceSubscriptions",
+        "resourcesListChanged",
+        "toolsListChanged",
+    }
+)
+
+#: Select the topics that one listener gets, from the topics that the listener requested.
+Accept = Callable[[list[str], "Exchange"], Awaitable[Iterable[str]]]
+
+
+@dataclass(frozen=True)
+class ListenKey:
+    """One key of an extension in the filter of `subscriptions/listen`."""
+
+    method: str
+    accept: Accept
 
 
 def check_notification(name: str, field: str | None) -> None:
@@ -56,10 +82,20 @@ class ExtensionSpec:
     notifications: Mapping[str, str | None] = dataclasses.field(default_factory=dict)
     #: The tools for a client that cannot use the methods, by tool name.
     tools: Mapping[str, ToolSpec] = dataclasses.field(default_factory=dict)
+    #: The keys of the extension in the filter of `subscriptions/listen`.
+    listens: Mapping[str, ListenKey] = dataclasses.field(default_factory=dict)
 
     def serves(self, version: str) -> bool:
         """Tell if a client of this revision gets the extension."""
         return self.min_revision is None or self.min_revision <= version
+
+    @property
+    def open_notifications(self) -> dict[str, str | None]:
+        """Give the broadcasts that a listener requests by method name."""
+        keyed = {listen.method for listen in self.listens.values()}
+        return {
+            method: field for method, field in self.notifications.items() if method not in keyed
+        }
 
 
 class ExtensionResult(ResultModel):
@@ -111,9 +147,46 @@ class Extension:
             if isinstance(notifications, Mapping)
             else ((method, None) for method in notifications)
         )
+        self.listens: dict[str, ListenKey] = {}
         for method, field in declared:
-            check_notification(method, field)
-            self.notifications[method] = field
+            self.notification(method, topic=field)
+
+    def notification(
+        self,
+        method: str,
+        *,
+        topic: str | None = None,
+        listen: str | None = None,
+        accept: Accept | None = None,
+    ) -> None:
+        """Declare a method that `Registry.broadcast` can send.
+
+        `topic` is the params field that carries the topic of an event.
+        Without `listen`, a listener requests the method by its name.
+
+        `listen` is a key of the extension in the filter of
+        `subscriptions/listen`. A listener sends a list of topics below that
+        key. `accept` gets that list and the exchange, and returns the topics
+        that this listener can get. The acknowledgement carries them below the
+        same key. The method is then available through this key only, and a
+        stream of a revision without `subscriptions/listen` does not carry it.
+        """
+        check_notification(method, topic)
+        if method in self.notifications:
+            raise ValueError(f"duplicate broadcast notification: {method}")
+        if (listen is None) != (accept is None):
+            raise ValueError(f"{method}: give listen= and accept= together")
+        if listen is not None and accept is not None:
+            if topic is None:
+                raise ValueError(f"{method}: a listen key needs a topic field")
+            if not isinstance(listen, str) or not listen or listen == "_meta":
+                raise ValueError(f"invalid listen key for {method}: {listen!r}")
+            if listen in RESERVED_LISTEN_KEYS:
+                raise ValueError(f"extension cannot use a protocol listen key: {listen}")
+            if listen in self.listens:
+                raise ValueError(f"duplicate listen key: {listen}")
+            self.listens[listen] = ListenKey(method, accept)
+        self.notifications[method] = topic
 
     def method(self, name: str, fn: Callable[..., Awaitable[Any]] | None = None):
         """Register an async handler whose first argument is a Pydantic model.
@@ -183,6 +256,7 @@ class Extension:
                 {name: bound.model_copy(deep=True) for name, bound in self.methods.items()}
             ),
             notifications=MappingProxyType(dict(self.notifications)),
+            listens=MappingProxyType(dict(self.listens)),
             tools=MappingProxyType(
                 {name: spec.model_copy(deep=True) for name, spec in self.tools.items()}
             ),
