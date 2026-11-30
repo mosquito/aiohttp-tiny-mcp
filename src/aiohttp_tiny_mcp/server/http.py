@@ -500,7 +500,7 @@ class Endpoint:
             accepted = wanted(
                 capabilities,
                 self.open_values(request, await self.stored(request)),
-                self.registry.broadcasts,
+                self.registry.open_broadcasts,
             )
             if "resourceSubscriptions" in accepted:
                 accepted["resourceSubscriptions"] = [

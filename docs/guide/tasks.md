@@ -58,6 +58,42 @@ coroutine must open its own connections.
 A tool with this annotation always returns a task. A tool without it cannot
 create one.
 
+## Give the result at once or a task
+
+A tool can decide in each call. Declare `TaskMaybe[...]` as the return
+annotation; it is the same as `Report | TaskHandle[Report]`. Return the
+result when it is ready, or a handle when the work must continue.
+
+<!-- name: test_tasks -->
+```python
+from aiohttp_tiny_mcp import TaskMaybe
+
+
+@registry.tool
+async def quick_report(args: Period, ex: Exchange) -> TaskMaybe[Report]:
+    """Give the report of the current year at once. Build other years as a task."""
+    if args.year == 2026 or not ex.can_create_task:
+        return Report(year=args.year, pages=1)
+    return await ex.create_task(render(args.year))
+```
+
+Each client gets the form that it can use:
+
+| Client | Output schema | Answer |
+| --- | --- | --- |
+| Declares the Tasks extension | The result | The result, or a task with `resultType: "task"` |
+| Reads tasks with `mcp_task_get` | The result or the handle | The result, or the handle with a text that tells the model to call `mcp_task_get` |
+| Cannot read a task | The result | The result |
+
+The second client also gets a sentence at the end of the description of the
+tool. It tells the model that the answer can be a handle, and how to read it.
+A revision older than `2026-07-28` gets no output schema there, because it
+cannot carry the union.
+
+`ex.can_create_task` is False for a client that cannot read a task. A task
+for that client fails the call. A task that the call created is cancelled
+when the tool gives its result at once.
+
 ## Do the work in a different process
 
 `ex.create_task_handle()` creates the task and nothing more. Send the task id
@@ -134,6 +170,43 @@ header, or with a different value, gets HTTP 400.
 
 A request for `tasks/get` or `tasks/cancel` from a client that did not declare
 the extension gets error `-32021`. An unknown task id gets error `-32602`.
+
+### Listen for the state of a task
+
+A client does not have to poll. It sends the ids of its tasks below `taskIds`
+in `subscriptions/listen`, and the server sends `notifications/tasks` after
+each write to one of these tasks. The notification carries the state that
+`tasks/get` returns at that moment. The bundled `Client` sends the ids with
+`extra=`.
+
+<!-- name: async test_tasks; fixtures: serve -->
+```python
+async with Client(url, modern, extensions={TASKS_EXTENSION: {}}) as client:
+    created = await client.call_tool("build_archive", {"year": 2025})
+    task_id = created["taskId"]
+
+    stream = client.listen(extra={"taskIds": [task_id]})
+    reading = asyncio.ensure_future(stream.__anext__())
+    while not client.accepted:
+        await asyncio.sleep(0.01)
+    assert client.accepted == {"taskIds": [task_id]}
+
+    await on_worker_reply(task_id, Report(year=2025, pages=40))
+    change = await reading
+    await stream.aclose()
+
+assert change["method"] == "notifications/tasks"
+assert change["params"]["status"] == "completed"
+assert change["params"]["result"]["structuredContent"] == {"year": 2025, "pages": 40}
+```
+
+The acknowledgement lists the tasks that the server accepted. It keeps only
+the tasks that exist and that the caller owns. A request with `taskIds` from a
+client that did not declare the extension gets error `-32021`.
+
+The notification goes through the hub. Thus a listener gets the write of a
+different server process. Clients of the older revisions do not get it: they
+poll.
 
 ## What other clients get
 
@@ -266,5 +339,4 @@ until the record expires.
 ## What is not included
 
 - Input for a task in progress: `tasks/update` and the `input_required` state.
-- Task notifications through `subscriptions/listen`. A client polls.
 - The experimental Tasks of `2025-11-25`. Clients of that revision use the tools.

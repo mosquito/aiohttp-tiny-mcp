@@ -392,10 +392,11 @@ class Adapter2026_07_28(Adapter):  # noqa: N801 -- revision date, greppable agai
                 {
                     **spec.capabilities,
                     "notifications": {
-                        name: spec.notifications[name] for name in sorted(spec.notifications)
+                        name: spec.open_notifications[name]
+                        for name in sorted(spec.open_notifications)
                     },
                 }
-                if spec.notifications
+                if spec.open_notifications
                 else dict(spec.capabilities)
             )
             for name, spec in registry.extensions.items()

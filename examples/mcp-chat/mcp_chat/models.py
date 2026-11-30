@@ -1,6 +1,6 @@
 """Validated MCP tool arguments."""
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
 
@@ -19,6 +19,23 @@ class Page(Empty):
     limit: int = Field(
         default=50, ge=1, le=100, description="Maximum messages in this page (1–100)."
     )
+
+
+class Inbox(Page):
+    wait: float = Field(
+        default=0,
+        ge=0,
+        le=60,
+        description=(
+            "Seconds to wait for a message when the inbox is empty (0–60). "
+            "The answer can then be a task that gives the page."
+        ),
+    )
+
+
+class InboxPage(BaseModel):
+    messages: list[dict[str, Any]] = Field(description="Unread messages in ascending ID order.")
+    next_after: int = Field(description="Pass this value as after to read the next page.")
 
 
 class Channel(Empty):

@@ -11,7 +11,7 @@ import logging
 import math
 import secrets
 import time
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -87,6 +87,15 @@ class TaskRecord:
             poll_interval_ms=int(self.poll_interval * 1000),
         )
 
+    def state(self) -> dict[str, Any]:
+        """Give the state of the task for a client, with its result or its error."""
+        state: dict[str, Any] = self.handle().wire()
+        if self.status is TaskStatus.COMPLETED:
+            state["result"] = dict(self.result or {})
+        elif self.status is TaskStatus.FAILED:
+            state["error"] = dict(self.error or {})
+        return state
+
     def data(self) -> dict[str, Any]:
         return {
             "status": self.status.value,
@@ -124,8 +133,11 @@ class TaskRecords:
         poll_interval: float = 5,
         max_wait: float = 120,
         clock: Callable[[], float] = time.time,
+        announce: Callable[[TaskRecord], Awaitable[None]] | None = None,
     ) -> None:
         self.store = store
+        #: Gets the new record after each write to a task.
+        self.announce = announce
         self.retention = positive("retention", retention)
         self.poll_interval = positive("poll_interval", poll_interval)
         self.max_wait = positive("max_wait", max_wait)
@@ -225,8 +237,19 @@ class TaskRecords:
             if saved:
                 changed, self.changed = self.changed, asyncio.Event()
                 changed.set()
-                return self.record(task_id, data)
+                written = self.record(task_id, data)
+                await self.announced(written)
+                return written
         raise RuntimeError(f"task {task_id} changed too frequently to write")
+
+    async def announced(self, record: TaskRecord) -> None:
+        """Tell the listeners about a write. A failure does not undo the write."""
+        if self.announce is None:
+            return
+        try:
+            await self.announce(record)
+        except Exception:  # noqa: BLE001 -- the record is stored, and a client can poll
+            log.exception("task %s: the notification was not sent", record.id)
 
     async def set_status(self, task_id: str, message: str | None) -> bool:
         """Set the status message of a task that is in progress."""

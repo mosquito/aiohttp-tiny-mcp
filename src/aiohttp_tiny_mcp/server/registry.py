@@ -156,6 +156,9 @@ class Registry:
                 raise ValueError(f"extension cannot broadcast a protocol notification: {method}")
             if method in self.broadcasts:
                 raise ValueError(f"duplicate broadcast notification: {method}")
+        for key in extension.listens:
+            if any(key in spec.listens for spec in self.extensions.values()):
+                raise ValueError(f"duplicate listen key: {key}")
         resources = dict(extension.resources)
         templates = {
             spec.template.uri_template
@@ -224,6 +227,14 @@ class Registry:
     def broadcasts(self) -> frozenset[str]:
         """Every notification method some installed extension may broadcast."""
         return frozenset(self.topic_fields)
+
+    @property
+    def open_broadcasts(self) -> frozenset[str]:
+        """Every broadcast that a listener can get without a listen key."""
+        found: set[str] = set()
+        for spec in self.extensions.values():
+            found.update(spec.open_notifications)
+        return frozenset(found)
 
     @property
     def topic_fields(self) -> dict[str, str | None]:
@@ -319,7 +330,7 @@ class Registry:
                     f"{spec.name}: scopes were declared, but this registry has no auth= -- "
                     f"a scope nothing verifies is a check that never runs"
                 )
-            if spec.task and self.task_records is None:
+            if (spec.task or spec.task_optional) and self.task_records is None:
                 raise TypeError(
                     f"{spec.name}: the tool returns a task, but this registry has no Tasks "
                     f"extension -- call registry.extension(Tasks()) first"

@@ -11,6 +11,8 @@ from collections.abc import Iterable, Mapping
 from types import MappingProxyType
 from typing import Any
 
+from aiohttp_tiny_mcp.extensions import ListenKey
+from aiohttp_tiny_mcp.protocol.core import Failure, FailureKind, Rejected
 from aiohttp_tiny_mcp.protocol.models import EmptyResult, ListenParams, Meta, MethodFilter
 from aiohttp_tiny_mcp.storage import hub as hubs
 from aiohttp_tiny_mcp.storage.sessions import SUBSCRIPTIONS_KEY, Session
@@ -37,12 +39,14 @@ def relays(
     payload: Mapping[str, Any],
     accepted: Mapping[str, Any],
     fields: Mapping[str, str | None] = MappingProxyType({}),
+    keys: Mapping[str, str] = MappingProxyType({}),
 ) -> bool:
     """Whether this event is one the client asked for.
 
     `fields` maps a multicast method to the params field that carries its
     topic; an accepted entry with `topics` matches only when that field holds
-    one of them.
+    one of them. `keys` maps a method to its listen key; such an event matches
+    only when that field holds one of the topics accepted below the key.
     """
     method = payload.get("method")
     if "id" in payload or payload.get("jsonrpc") != "2.0":
@@ -54,6 +58,13 @@ def relays(
         return params.get("uri") in accepted.get("resourceSubscriptions", [])
     if method in LIST_CHANGES:
         return bool(accepted.get(LIST_CHANGES[method][0]))
+    key = keys.get(method) if isinstance(method, str) else None
+    if key is not None:
+        field = fields.get(method)
+        params = payload.get("params")
+        if field is None or not isinstance(params, Mapping):
+            return False
+        return params.get(field) in accepted.get(key, ())
     for entry in accepted.get("methods", ()):
         if isinstance(entry, str):
             if entry == method:
@@ -78,6 +89,28 @@ def broadcasts_for(ex: Exchange) -> dict[str, str | None]:
         if spec.serves(ex.adapter.version):
             found.update(spec.notifications)
     return found
+
+
+def listen_keys_for(ex: Exchange) -> dict[str, ListenKey]:
+    """The listen keys of the extensions that this revision can see."""
+    found: dict[str, ListenKey] = {}
+    for spec in ex.registry.extensions.values():
+        if spec.serves(ex.adapter.version):
+            found.update(spec.listens)
+    return found
+
+
+async def accepted_topics(key: str, listen: ListenKey, values: Any, ex: Exchange) -> list[str]:
+    """The requested topics that the extension accepts, in the order of the request."""
+    if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+        raise Rejected(
+            Failure(FailureKind.INVALID_PARAMS, f"notifications.{key} must be a list of strings")
+        )
+    requested = list(dict.fromkeys(values))
+    if not requested:
+        return []
+    kept = set(await listen.accept(requested, ex))
+    return [value for value in requested if value in kept]
 
 
 def merged(
@@ -125,9 +158,19 @@ async def listen(ex: Exchange) -> EmptyResult:
         if uris:
             accepted["resourceSubscriptions"] = list(dict.fromkeys(uris))
     declared = broadcasts_for(ex)
-    methods = merged(wanted.methods, declared)
+    listens = listen_keys_for(ex)
+    keys = {listen.method: key for key, listen in listens.items()}
+    # A method with a listen key is not available by its name.
+    by_name = {method: field for method, field in declared.items() if method not in keys}
+    methods = merged(wanted.methods, by_name)
     if methods:
         accepted["methods"] = methods
+    extra = wanted.model_extra or {}
+    for key, listener in listens.items():
+        if key in extra:
+            topics = await accepted_topics(key, listener, extra[key], ex)
+            if topics:
+                accepted[key] = topics
 
     ack = tag(
         {
@@ -146,7 +189,7 @@ async def listen(ex: Exchange) -> EmptyResult:
     await ex.emit(ack)
     while not ex.cancelled.is_set():
         for event in await events.poll():
-            if relays(event.message, accepted, declared):
+            if relays(event.message, accepted, declared, keys):
                 await ex.emit(tag(event.message, ex.id))
     return EmptyResult(meta=Meta.model_validate({SUBSCRIPTION_ID: ex.id}))
 

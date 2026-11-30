@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 from aiohttp import web
-from aiohttp_tiny_mcp import Endpoint, Icons, Principal, Registry
+from aiohttp_tiny_mcp import Endpoint, Exchange, Icons, Principal, Registry, TaskMaybe
 from aiohttp_tiny_mcp.console import Console, ConsoleEndpoint
+from aiohttp_tiny_mcp.extensions.tasks import Tasks
+from aiohttp_tiny_mcp.storage.hub import NOTIFICATIONS, Subscription, topic
 from aiohttp_tiny_mcp.storage.sqlite import SqliteHub, SqliteSessionStore, SqliteStorage
 from pydantic import BaseModel, Field
 
@@ -20,8 +23,9 @@ from .models import (
     DirectUser,
     Empty,
     History,
+    Inbox,
+    InboxPage,
     MarkRead,
-    Page,
     PostMessage,
     Search,
     Thread,
@@ -84,6 +88,8 @@ def build_registry(
         instructions=RULES,
         icons=[Icons.COMMENTS],
     )
+    # An inbox call that waits can return a task.
+    registry.extension(Tasks())
 
     async def membership_updated(principal: Principal) -> None:
         for uri in ("chat://channels", "chat://subscriptions", "chat://inbox"):
@@ -228,13 +234,36 @@ def build_registry(
             args.after,
         )
 
+    async def read_inbox(principal: Principal, after: int, limit: int) -> InboxPage:
+        messages = await store.inbox(organization(principal), username(principal), after, limit)
+        return InboxPage.model_validate(message_page(messages, after))
+
+    async def wait_inbox(
+        principal: Principal, args: Inbox, events: Subscription, deadline: float
+    ) -> InboxPage:
+        """Read the inbox after each notification until a message exists or the time ends."""
+        loop = asyncio.get_running_loop()
+        while True:
+            page = await read_inbox(principal, args.after, args.limit)
+            left = deadline - loop.time()
+            if page.messages or left <= 0:
+                return page
+            await events.poll(timeout=left)
+
     @registry.tool(annotations=READ_ONLY, description=TOOL_HELP["inbox"], icons=[Icons.INBOX])
-    async def inbox(args: Page, principal: Principal) -> dict:
+    async def inbox(args: Inbox, principal: Principal, ex: Exchange) -> TaskMaybe[InboxPage]:
         """Read your unread channel, thread, and mention deliveries, excluding your own messages."""
-        return message_page(
-            await store.inbox(organization(principal), username(principal), args.after, args.limit),
-            args.after,
-        )
+        if not args.wait:
+            return await read_inbox(principal, args.after, args.limit)
+        deadline = asyncio.get_running_loop().time() + args.wait
+        # Subscribe before the first read. A message between the read and the wait is then seen.
+        events = await notifications.subscribe(topic(NOTIFICATIONS))
+        page = await read_inbox(principal, args.after, args.limit)
+        if page.messages:
+            return page
+        if not ex.can_create_task:
+            return await wait_inbox(principal, args, events, deadline)
+        return await ex.create_task(wait_inbox(principal, args, events, deadline))
 
     @registry.tool(annotations=IDEMPOTENT, description=TOOL_HELP["mark_read"], icons=[Icons.CHECK])
     async def mark_read(args: MarkRead, principal: Principal) -> dict:
@@ -308,7 +337,7 @@ def build_registry(
     @registry.resource("chat://inbox", mime_type="application/json", icons=[Icons.INBOX])
     async def inbox_resource(args: Empty, principal: Principal) -> dict:
         """Read your first 50 unread messages; use inbox with next_after for another page."""
-        return await inbox(Page(), principal)
+        return (await read_inbox(principal, 0, 50)).model_dump()
 
     @registry.resource("chat://subscriptions", mime_type="application/json", icons=[Icons.BELL])
     async def subscriptions_resource(args: Empty, principal: Principal) -> dict:

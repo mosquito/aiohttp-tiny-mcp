@@ -398,6 +398,57 @@ topic: their stream cannot choose.
 The capability block carries the same mapping under `notifications`, so a
 client can see which field to filter on.
 
+### A listen key: the extension selects the topics
+
+A multicast is open: each listener gets each topic that it names. When the
+extension must decide which topics a listener can get, declare the method
+with a listen key. The listener then sends its topics below that key in
+`subscriptions/listen`, and `accept` returns the topics that this listener
+gets. The acknowledgement carries them below the same key.
+
+<!-- name: async test_extension_listen_key; fixtures: serve -->
+```python
+import asyncio
+
+from aiohttp_tiny_mcp import Client, Exchange, Extension, Registry
+from aiohttp_tiny_mcp.protocol.selection import AdapterSet
+
+MESSAGE = "notifications/chat/message"
+
+
+async def rooms_of_the_caller(rooms: list[str], ex: Exchange) -> list[str]:
+    """Keep the rooms that this caller can read."""
+    return [room for room in rooms if not room.startswith("private-")]
+
+
+chat = Extension("example.org/chat")
+chat.notification(MESSAGE, topic="room", listen="rooms", accept=rooms_of_the_caller)
+
+registry = Registry("chat", "1.0")
+registry.extension(chat)
+
+url = await serve(registry)
+adapter = AdapterSet.default().by_version["2026-07-28"]
+async with Client(url, adapter) as client:
+    stream = client.listen(extra={"rooms": ["general", "private-board"]})
+    reading = asyncio.ensure_future(stream.__anext__())
+    while not client.accepted:
+        await asyncio.sleep(0.01)
+    assert client.accepted == {"rooms": ["general"]}
+
+    await registry.broadcast(MESSAGE, {"room": "private-board", "text": "secret"})
+    await registry.broadcast(MESSAGE, {"room": "general", "text": "hello"})
+    change = await reading
+    await stream.aclose()
+
+assert change["params"]["text"] == "hello"
+```
+
+`accept` can raise `Rejected` to refuse the request. A method with a listen
+key is available through that key only: its name in `methods` is dropped, the
+capability block does not list it, and the streams of the older revisions do
+not carry it. The [Tasks extension](tasks.md) declares `taskIds` in this way.
+
 On `2026-07-28` a `subscriptions/listen` request names the broadcasts it wants
 in `methods`; the acknowledgment echoes the ones the server declares, and the
 rest are dropped. Older revisions cannot choose: their `GET` stream, and the

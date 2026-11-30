@@ -379,12 +379,18 @@ All chat operations use MCP. The server instructions, tool descriptions, and
 | `post_message` | `channel`, `text` | `parent_id`, `send_to_channel` |
 | `history` | `channel` | `after`, `limit` |
 | `thread` | `message_id` | `after`, `limit` |
-| `inbox` | — | `after`, `limit` |
+| `inbox` | — | `after`, `limit`, `wait` |
 | `mark_read` | `channel`, either `message_id` or `message_ids` | — |
 | `search` | `query` | `channel`, `after`, `limit` |
 | `open_dm` | `user` | — |
 | `list_dms` | — | — |
 | `send_dm` | `user`, `text` | `parent_id`, `send_to_channel` |
+| `mcp_task_get` | `task_id` | `wait` |
+| `mcp_task_cancel` | `task_id` | — |
+
+With `wait`, an empty inbox can answer with a task. Read it with
+`mcp_task_get`, or with `tasks/get` in a client that declares the Tasks
+extension.
 
 Channel names contain lowercase letters, digits, hyphens, or underscores and
 have a maximum length of 64 characters. Messages must contain non-whitespace
