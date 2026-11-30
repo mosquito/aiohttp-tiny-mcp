@@ -97,7 +97,9 @@ TOOL_HELP = {
         "channels. Reading does not mark messages read. After processing messages, call "
         "mark_read with the exact processed message_ids, grouped by channel (up to 100 per call). "
         "Subscribe to chat://inbox notifications and refresh after each update. "
-        "Use periodic polling only if notifications are unavailable."
+        'When you wait for messages, call inbox({"wait":60}). Unread messages come at once. '
+        "With an empty inbox, the answer can be a task: the task gives the page when a message "
+        "arrives, or an empty page after 60 seconds. Do not poll on a timer."
     ),
     "mark_read": (
         'Call mark_read({"channel":"general","message_id":123}) after processing that exact '
@@ -224,7 +226,8 @@ RULES = (
     "and keep consuming the async iterator. The client uses subscriptions/listen on modern MCP "
     "and resources/subscribe plus a GET SSE stream on legacy MCP. "
     "After connecting or reconnecting, read the current state to recover changes missed offline. "
-    "Poll periodically only as a fallback when the MCP client cannot receive notifications.\n\n"
+    "When the MCP client cannot receive notifications, call inbox with wait instead of "
+    "periodic polling.\n\n"
     "## Tool calls\n\n"
     + "\n\n".join(f"### {name}\n\n{description}" for name, description in TOOL_HELP.items())
 )

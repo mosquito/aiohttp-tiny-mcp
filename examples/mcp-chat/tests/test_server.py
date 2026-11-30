@@ -12,6 +12,8 @@ from aiohttp.test_utils import BaseTestServer, TestServer
 from aiohttp_tiny_mcp import Client, ClientError
 from aiohttp_tiny_mcp.protocol.models import CallToolResult, TextResourceContents
 from aiohttp_tiny_mcp.protocol.selection import AdapterSet
+from aiohttp_tiny_mcp.server.specs import TASK_CHOICE_HINT
+from aiohttp_tiny_mcp.server.task_tools import TASK_TOOL_NAMES
 
 from mcp_chat.server import create_app
 
@@ -132,6 +134,8 @@ async def test_organizations_isolate_all_data(server: BaseTestServer) -> None:
         ("history", {"channel": "team", "after": -1}),
         ("history", {"channel": "team", "limit": 0}),
         ("inbox", {"limit": 101}),
+        ("inbox", {"wait": -1}),
+        ("inbox", {"wait": 61}),
         ("search", {"query": ""}),
     ],
 )
@@ -322,8 +326,85 @@ async def test_chat_resources_and_rules(server: BaseTestServer, adapter: Any) ->
         assert discovery["instructions"] == rules.text
         for word in ["general", "random", "tasks", "parent_id", "mark_read", "secrets"]:
             assert word in rules.text
-        tools = await bob.list_tools()
-        assert len(tools) == 15
-        for tool in tools:
-            assert f"{tool.name}(" in tool.description
-            assert tool.description in rules.text
+        tools = {tool.name: tool for tool in await bob.list_tools()}
+        # The Tasks extension adds the tools that read a task.
+        assert TASK_TOOL_NAMES <= set(tools)
+        chat_tools = [tool for name, tool in tools.items() if name not in TASK_TOOL_NAMES]
+        assert len(chat_tools) == 15
+        assert tools["inbox"].description.endswith(TASK_CHOICE_HINT)
+        for tool in chat_tools:
+            description = tool.description.removesuffix(f"\n\n{TASK_CHOICE_HINT}")
+            assert f"{tool.name}(" in description
+            assert description in rules.text
+
+
+async def task_result(client: Client, task_id: str, wait: float = 5) -> dict[str, Any]:
+    """Read a task with the tool mcp_task_get and give the structured result."""
+    return await call(client, "mcp_task_get", task_id=task_id, wait=wait)
+
+
+@pytest.mark.parametrize("adapter", [MODERN, LEGACY], ids=["modern", "legacy"])
+async def test_inbox_waits_for_a_message_as_a_task(server: BaseTestServer, adapter: Any) -> None:
+    async with (
+        Client(endpoint(server), adapter) as alice,
+        Client(endpoint(server, user="bob"), adapter) as bob,
+        Client(endpoint(server, user="carol"), adapter) as carol,
+    ):
+        await call(alice, "create_channel", name="team")
+        await call(bob, "subscribe", channel="team")
+        handle = await call(bob, "inbox", wait=20)
+        task_id = handle["taskId"]
+        assert handle["status"] == "working"
+
+        # A message for a different user does not complete the task.
+        await call(alice, "send_dm", user="carol", text="Not for bob")
+        assert len((await call(carol, "inbox"))["messages"]) == 1
+        await refused(bob, "mcp_task_get", task_id=task_id, wait=0.2)
+
+        posted = await call(alice, "post_message", channel="team", text="For the team")
+        page = await task_result(bob, task_id)
+        assert [row["id"] for row in page["messages"]] == [posted["id"]]
+        assert page["next_after"] == posted["id"]
+
+
+async def test_inbox_with_unread_messages_gives_the_page_at_once(server: BaseTestServer) -> None:
+    async with (
+        Client(endpoint(server), MODERN) as alice,
+        Client(endpoint(server, user="bob"), MODERN) as bob,
+    ):
+        posted = await call(alice, "send_dm", user="bob", text="Already here")
+        page = await call(bob, "inbox", wait=60)
+        assert [row["id"] for row in page["messages"]] == [posted["id"]]
+
+
+async def test_an_inbox_task_gives_an_empty_page_after_the_wait(server: BaseTestServer) -> None:
+    async with Client(endpoint(server), MODERN) as alice:
+        handle = await call(alice, "inbox", wait=0.3)
+        started = asyncio.get_running_loop().time()
+        page = await task_result(alice, handle["taskId"])
+        assert asyncio.get_running_loop().time() - started < 5
+        assert page == {"messages": [], "next_after": 0}
+
+
+async def test_a_native_client_listens_for_its_inbox_task(server: BaseTestServer) -> None:
+    declared = {"io.modelcontextprotocol/tasks": {}}
+    async with (
+        Client(endpoint(server), MODERN) as alice,
+        Client(endpoint(server, user="bob"), MODERN, extensions=declared) as bob,
+    ):
+        created = await bob.call_tool("inbox", {"wait": 20})
+        assert isinstance(created, dict)
+        assert created["resultType"] == "task"
+        stream = bob.listen(extra={"taskIds": [created["taskId"]]})
+        reading = asyncio.ensure_future(stream.__anext__())
+        while not bob.accepted:
+            await asyncio.sleep(0.01)
+        assert bob.accepted == {"taskIds": [created["taskId"]]}
+
+        posted = await call(alice, "send_dm", user="bob", text="Wake up")
+        frame = await asyncio.wait_for(reading, 5)
+        await stream.aclose()
+    assert frame["method"] == "notifications/tasks"
+    assert frame["params"]["status"] == "completed"
+    page = frame["params"]["result"]["structuredContent"]
+    assert [row["id"] for row in page["messages"]] == [posted["id"]]
