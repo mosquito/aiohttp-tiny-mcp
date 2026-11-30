@@ -318,9 +318,7 @@ class Exchange:
                 "a tool that creates a task must declare TaskHandle[...] as its return annotation"
             )
         if not self.task_readable:
-            raise RuntimeError(
-                "this client cannot read a task: check ex.can_create_task first"
-            )
+            raise RuntimeError("this client cannot read a task: check ex.can_create_task first")
         owner = self.principal.identity if self.principal is not None else None
         record = await self.registry.tasks.open(owner)
         self.run_tasks.append(record.id)

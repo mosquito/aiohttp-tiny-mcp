@@ -386,6 +386,12 @@ async def test_an_inbox_task_gives_an_empty_page_after_the_wait(server: BaseTest
         assert page == {"messages": [], "next_after": 0}
 
 
+async def first_frame(frames: AsyncIterator[dict[str, Any]]) -> dict[str, Any]:
+    async for frame in frames:
+        return frame
+    raise AssertionError("the stream ended without a frame")
+
+
 async def test_a_native_client_listens_for_its_inbox_task(server: BaseTestServer) -> None:
     declared = {"io.modelcontextprotocol/tasks": {}}
     async with (
@@ -395,15 +401,15 @@ async def test_a_native_client_listens_for_its_inbox_task(server: BaseTestServer
         created = await bob.call_tool("inbox", {"wait": 20})
         assert isinstance(created, dict)
         assert created["resultType"] == "task"
-        stream = bob.listen(extra={"taskIds": [created["taskId"]]})
-        reading = asyncio.ensure_future(stream.__anext__())
+        reading = asyncio.ensure_future(
+            first_frame(bob.listen(extra={"taskIds": [created["taskId"]]}))
+        )
         while not bob.accepted:
             await asyncio.sleep(0.01)
         assert bob.accepted == {"taskIds": [created["taskId"]]}
 
         posted = await call(alice, "send_dm", user="bob", text="Wake up")
         frame = await asyncio.wait_for(reading, 5)
-        await stream.aclose()
     assert frame["method"] == "notifications/tasks"
     assert frame["params"]["status"] == "completed"
     page = frame["params"]["result"]["structuredContent"]
