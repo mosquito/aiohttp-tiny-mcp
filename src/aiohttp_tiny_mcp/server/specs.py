@@ -8,9 +8,10 @@ import json
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
-from typing import Any, ClassVar, Literal, Protocol, get_type_hints
+from types import UnionType
+from typing import Any, ClassVar, Literal, Protocol, Union, get_args, get_origin, get_type_hints
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, TypeAdapter
 
 from aiohttp_tiny_mcp.icons import Icons, expand_icons
 from aiohttp_tiny_mcp.protocol.models import (
@@ -46,6 +47,42 @@ def described(given: str | None, fn: Callable[..., Any]) -> str:
     return inspect.cleandoc(given or fn.__doc__ or "").strip()
 
 
+#: The text that tells a model how to read the two answers of a tool that can return a task.
+TASK_CHOICE_HINT = (
+    "The answer is the result, or the handle of a task when the work continues after the call. "
+    "A handle has a taskId and no result. Call mcp_task_get with that task id to get the result."
+)
+
+NO_CHOICE: Any = object()
+
+
+def is_handle(kind: Any) -> bool:
+    return isinstance(kind, type) and issubclass(kind, TaskHandle)
+
+
+def is_structured(kind: Any) -> bool:
+    return (
+        isinstance(kind, type)
+        and issubclass(kind, BaseModel)
+        and not issubclass(kind, CallToolResult)
+    )
+
+
+def choice_result(returns: Any) -> Any:
+    """Give the result type of `Result | TaskHandle[Result]`, or `NO_CHOICE`.
+
+    `TaskMaybe[Result]` has the same members. The type argument of its handle
+    is not filled in, thus the result type comes from the other member.
+    """
+    if get_origin(returns) not in (Union, UnionType):
+        return NO_CHOICE
+    members = get_args(returns)
+    results = [member for member in members if not is_handle(member)]
+    if len(results) != 1 or len(members) != 2:
+        return NO_CHOICE
+    return results[0]
+
+
 class Bound(Model):
     """A user function, its argument model and its dependency plan."""
 
@@ -77,20 +114,23 @@ class Bound(Model):
 
     @property
     def structured(self) -> bool:
-        return (
-            isinstance(self.returns, type)
-            and issubclass(self.returns, BaseModel)
-            and not issubclass(self.returns, CallToolResult)
-        )
+        return is_structured(self.task_result if self.can_return_task else self.returns)
 
     @property
     def returns_task(self) -> bool:
         """Tell if the handler declares a task as its return value."""
-        return isinstance(self.returns, type) and issubclass(self.returns, TaskHandle)
+        return is_handle(self.returns)
+
+    @property
+    def can_return_task(self) -> bool:
+        """Tell if the handler declares its result or a task as its return value."""
+        return choice_result(self.returns) is not NO_CHOICE
 
     @property
     def task_result(self) -> Any:
         """The declared result of the task, or None where the annotation has none."""
+        if self.can_return_task:
+            return choice_result(self.returns)
         if not self.returns_task:
             return None
         args = self.returns.__pydantic_generic_metadata__["args"]
@@ -118,6 +158,9 @@ class ToolSpec(Model):
     #: True for a tool that returns a task. `output_schema` is then the schema
     #: of the handle, and `task_output_schema` is the schema of the final result.
     task: bool = False
+    #: True for a tool that returns its result or a task. `output_schema` is
+    #: then the schema of the result.
+    task_optional: bool = False
     task_output_schema: dict[str, Any] | None = None
     header_params: tuple[tuple[tuple[str, ...], str], ...] = ()
     annotations: Mapping[str, Any] = Field(default_factory=dict)
@@ -130,6 +173,7 @@ class ToolSpec(Model):
     #: the schema once instead of once per request. `None` means the revision
     #: hides the tool. `Adapter.describe_tool` owns this cache.
     _described: dict[str, ToolDef | None] = PrivateAttr(default_factory=dict)
+    _with_task_tools: ToolSpec | None = PrivateAttr(default=None)
 
     @property
     def described(self) -> dict[str, ToolDef | None]:
@@ -161,6 +205,7 @@ class ToolSpec(Model):
             input_schema=schema,
             output_schema=cls.declared_output(bound),
             task=bound.returns_task,
+            task_optional=bound.can_return_task,
             task_output_schema=cls.declared_task_output(bound),
             header_params=header_params(schema),
             annotations=dict(annotations or {}),
@@ -173,7 +218,9 @@ class ToolSpec(Model):
     def declared_output(bound: Bound) -> dict[str, Any] | None:
         if bound.returns_task:
             return json_schema(TaskHandle)
-        return json_schema(bound.returns) if bound.structured else None
+        if not bound.structured:
+            return None
+        return json_schema(bound.task_result if bound.can_return_task else bound.returns)
 
     @staticmethod
     def declared_task_output(bound: Bound) -> dict[str, Any] | None:
@@ -185,6 +232,29 @@ class ToolSpec(Model):
         ):
             return json_schema(result)
         return None
+
+    @property
+    def with_task_tools(self) -> ToolSpec:
+        """Give this tool for a client that reads a task with the tool `mcp_task_get`.
+
+        The handle is then an ordinary tool result. Thus the output schema
+        accepts the result and the handle, and the description tells the model
+        how to read a handle.
+        """
+        if self._with_task_tools is None:
+            schema = None
+            if self.output_schema is not None:
+                either = Union[self.bound.task_result, TaskHandle]  # noqa: UP007 -- a runtime type
+                schema = {"type": "object", **TypeAdapter(either).json_schema()}
+            spec = self.model_copy(
+                update={
+                    "description": f"{self.description}\n\n{TASK_CHOICE_HINT}".strip(),
+                    "output_schema": schema,
+                }
+            )
+            spec._described = {}
+            self._with_task_tools = spec
+        return self._with_task_tools
 
     def definition(self, schema: dict[str, Any], output_schema: dict[str, Any] | None) -> ToolDef:
         return ToolDef(

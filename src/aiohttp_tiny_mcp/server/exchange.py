@@ -102,6 +102,8 @@ class Exchange:
         self.cancelled = asyncio.Event()
         #: True while a tool that declares a task as its return value runs.
         self.task_call = False
+        #: True while the client of the current call can read a task.
+        self.task_readable = False
         #: The ids of the tasks that the handler created in the current run.
         self.run_tasks: list[str] = []
 
@@ -294,6 +296,16 @@ class Exchange:
         if self.run_tasks:
             raise RuntimeError("a handler must ask for input before it creates a task, not after")
 
+    @property
+    def can_create_task(self) -> bool:
+        """Tell if the tool of this call can return a task to this client.
+
+        A tool that returns its result or a task reads this before it creates
+        a task. A client without the Tasks extension and without the task
+        tools cannot read a task, thus the tool must give its result at once.
+        """
+        return self.task_call and self.task_readable
+
     async def create_task_handle(self) -> TaskHandle[Any]:
         """Create a task for this call and return its handle.
 
@@ -304,6 +316,10 @@ class Exchange:
         if not self.task_call:
             raise RuntimeError(
                 "a tool that creates a task must declare TaskHandle[...] as its return annotation"
+            )
+        if not self.task_readable:
+            raise RuntimeError(
+                "this client cannot read a task: check ex.can_create_task first"
             )
         owner = self.principal.identity if self.principal is not None else None
         record = await self.registry.tasks.open(owner)

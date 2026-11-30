@@ -377,6 +377,8 @@ class Dispatcher:
         forms = task_forms(self.registry, ex)
         tools: list[ToolDef] = []
         for spec in specs.values():
+            if spec.task_optional and forms.tools and not forms.native:
+                spec = spec.with_task_tools
             definition = ex.adapter.describe_tool(spec)
             if definition is None or (spec.task and not forms.available):
                 continue
@@ -416,7 +418,8 @@ class Dispatcher:
             return Failure(FailureKind.UNKNOWN_TARGET, f"unknown tool: {ex.call.target}")
         if (refused := refusal(spec, ex.principal)) is not None:
             return Value(result=CallToolResult.failure(refused))
-        ex.task_call = spec.task
+        ex.task_call = spec.task or spec.task_optional
+        ex.task_readable = forms.available
         try:
             try:
                 value = await spec.bound.call(dict(ex.call.arguments), ex)
@@ -434,7 +437,9 @@ class Dispatcher:
             raise
         except Exception as e:  # noqa: BLE001 -- tool faults are results, not RPC errors
             return Value(result=CallToolResult.failure(failure_text(e)))
-        if not spec.task:
+        if not spec.task and not (spec.task_optional and isinstance(value, TaskHandle)):
+            # A tool that gave its result at once leaves no task behind.
+            await ex.drop_tasks()
             return Value(result=CallToolResult.of(value))
         if not isinstance(value, TaskHandle) or value.task_id not in ex.run_tasks:
             await ex.drop_tasks()

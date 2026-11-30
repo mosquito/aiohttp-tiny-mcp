@@ -11,7 +11,7 @@ from enum import Enum
 from math import isfinite
 from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, Any, Generic, Literal, TypeVar
+from typing import Annotated, Any, Generic, Literal, TypeVar, Union
 
 from pydantic import (
     BaseModel,
@@ -381,6 +381,11 @@ class TaskHandle(Model, Generic[ResultT]):
     last_updated_at: str
     ttl_ms: int | None = None
     poll_interval_ms: int | None = None
+
+
+#: The return annotation of a tool that gives its result at once or as a task.
+#: `TaskMaybe[Report]` is the same as `Report | TaskHandle[Report]`.
+TaskMaybe = Union[ResultT, TaskHandle[ResultT]]  # noqa: UP007 -- a generic alias needs Union
 
 
 class ResourceDef(Model):

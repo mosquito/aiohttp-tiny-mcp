@@ -330,7 +330,7 @@ class Registry:
                     f"{spec.name}: scopes were declared, but this registry has no auth= -- "
                     f"a scope nothing verifies is a check that never runs"
                 )
-            if spec.task and self.task_records is None:
+            if (spec.task or spec.task_optional) and self.task_records is None:
                 raise TypeError(
                     f"{spec.name}: the tool returns a task, but this registry has no Tasks "
                     f"extension -- call registry.extension(Tasks()) first"

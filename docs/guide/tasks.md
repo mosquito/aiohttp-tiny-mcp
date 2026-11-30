@@ -58,6 +58,42 @@ coroutine must open its own connections.
 A tool with this annotation always returns a task. A tool without it cannot
 create one.
 
+## Give the result at once or a task
+
+A tool can decide in each call. Declare `TaskMaybe[...]` as the return
+annotation; it is the same as `Report | TaskHandle[Report]`. Return the
+result when it is ready, or a handle when the work must continue.
+
+<!-- name: test_tasks -->
+```python
+from aiohttp_tiny_mcp import TaskMaybe
+
+
+@registry.tool
+async def quick_report(args: Period, ex: Exchange) -> TaskMaybe[Report]:
+    """Give the report of the current year at once. Build other years as a task."""
+    if args.year == 2026 or not ex.can_create_task:
+        return Report(year=args.year, pages=1)
+    return await ex.create_task(render(args.year))
+```
+
+Each client gets the form that it can use:
+
+| Client | Output schema | Answer |
+| --- | --- | --- |
+| Declares the Tasks extension | The result | The result, or a task with `resultType: "task"` |
+| Reads tasks with `mcp_task_get` | The result or the handle | The result, or the handle with a text that tells the model to call `mcp_task_get` |
+| Cannot read a task | The result | The result |
+
+The second client also gets a sentence at the end of the description of the
+tool. It tells the model that the answer can be a handle, and how to read it.
+A revision older than `2026-07-28` gets no output schema there, because it
+cannot carry the union.
+
+`ex.can_create_task` is False for a client that cannot read a task. A task
+for that client fails the call. A task that the call created is cancelled
+when the tool gives its result at once.
+
 ## Do the work in a different process
 
 `ex.create_task_handle()` creates the task and nothing more. Send the task id

@@ -49,6 +49,7 @@ from aiohttp_tiny_mcp import (
     MemorySessionStore,
     Registry,
     TaskHandle,
+    TaskMaybe,
     elicit,
     namespace,
     run_stdio,
@@ -291,6 +292,18 @@ async def write_report(pages: int) -> Report:
 @registry.tool(icons=[Icons.HOURGLASS_HALF])
 async def build_report(args: ReportRequest, ex: Exchange) -> TaskHandle[Report]:
     """Write a report as a task. Read the result later with the task id."""
+    return await ex.create_task(write_report(args.pages))
+
+
+#: A report with more pages than this number becomes a task.
+PAGES_AT_ONCE = 2
+
+
+@registry.tool(icons=[Icons.HOURGLASS_HALF])
+async def draft_report(args: ReportRequest, ex: Exchange) -> TaskMaybe[Report]:
+    """Write a report. A report of 1 or 2 pages comes at once, a longer one as a task."""
+    if args.pages <= PAGES_AT_ONCE or not ex.can_create_task:
+        return Report(pages=args.pages, words=args.pages * 250)
     return await ex.create_task(write_report(args.pages))
 
 
