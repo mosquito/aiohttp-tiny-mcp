@@ -758,8 +758,11 @@ The provider always verifies the ID token:
 - `nonce` must equal the value that the server sent for this sign-in.
 - `sub` must be a non-empty string.
 
-For a key ID that is not in the cached key set, the provider fetches `jwks_uri`
-again, but not more than once a minute.
+When no cached key matches the token, or the signature does not match, the
+provider fetches `jwks_uri` again, but not more than once a minute. So a key
+that the provider rotates under the same key ID is also found. Each process
+keeps its own copy of the discovery document and the key set. These are public
+provider data, so processes and hosts do not need to share them.
 
 `Identity.sub` is the ID token `sub`, and `Identity.provider` is the issuer.
 `Identity.claims` holds all verified ID token claims. With `userinfo=True`, the

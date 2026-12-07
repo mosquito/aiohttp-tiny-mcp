@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 import time
 from collections.abc import Mapping, Sequence
@@ -103,11 +104,19 @@ class OIDC(OAuthProvider):
         self.userinfo = userinfo
         self.metadata_url = metadata_url
         self.discovery = None
+        # Concurrent sign-ins wait here, so one request fetches the document or the JWKS.
+        self.fetching = asyncio.Lock()
 
     async def discover(self, http: ClientSession) -> Discovery:
         """Fetch the discovery document once. A failure is not kept, so the next call retries."""
         if self.discovery is not None:
             return self.discovery
+        async with self.fetching:
+            if self.discovery is None:
+                self.discovery = await self.fetch_discovery(http)
+            return self.discovery
+
+    async def fetch_discovery(self, http: ClientSession) -> Discovery:
         data = await provider_json(
             http, "GET", self.metadata_url, headers={"Accept": "application/json"}
         )
@@ -142,11 +151,10 @@ class OIDC(OAuthProvider):
                 userinfo = str(checked_url(data["userinfo_endpoint"], query=True))
         except (KeyError, TypeError, ValueError) as error:
             raise UpstreamAuthError("The discovery document is incomplete or invalid.") from error
-        algorithms = frozenset(supported) & ASYMMETRIC
+        algorithms = frozenset(name for name in supported if isinstance(name, str)) & ASYMMETRIC
         if not algorithms:
             raise UpstreamAuthError("The provider supports no asymmetric ID token algorithm.")
-        self.discovery = Discovery(endpoints, algorithms, jwks_uri, userinfo)
-        return self.discovery
+        return Discovery(endpoints, algorithms, jwks_uri, userinfo)
 
     async def authorization_url(
         self, http: ClientSession, *, redirect_uri: str, state: str, challenge: str, nonce: str
@@ -199,54 +207,85 @@ class OIDC(OAuthProvider):
         except jwt.InvalidTokenError as error:
             raise UpstreamAuthError("The ID token is malformed.") from error
         algorithm = header.get("alg")
-        if algorithm not in discovery.algorithms:
+        if not isinstance(algorithm, str) or algorithm not in discovery.algorithms:
             raise UpstreamAuthError("The ID token uses an algorithm that is not allowed.")
         kid = header.get("kid")
-        key = await self.signing_key(
-            http, discovery, kid if isinstance(kid, str) else None, algorithm
+        claims = await self.verified_claims(
+            http, discovery, token, kid if isinstance(kid, str) else None, algorithm
         )
-        try:
-            claims = jwt.decode(
-                token,
-                key,
-                algorithms=[algorithm],
-                audience=self.client_id,
-                issuer=self.issuer,
-                leeway=LEEWAY,
-                options={"require": ["iss", "sub", "aud", "exp", "iat"]},
-            )
-        except jwt.InvalidTokenError as error:
-            raise UpstreamAuthError("The ID token is not valid.") from error
         audience = claims["aud"]
         several = isinstance(audience, list) and len(audience) > 1
         if (several or "azp" in claims) and claims.get("azp") != self.client_id:
             raise UpstreamAuthError("The ID token was issued to another client.")
         received = claims.get("nonce")
-        if not isinstance(received, str) or not secrets.compare_digest(received, nonce):
+        # compare_digest accepts only ASCII strings. The server nonce is ASCII.
+        if (
+            not isinstance(received, str)
+            or not received.isascii()
+            or not secrets.compare_digest(received, nonce)
+        ):
             raise UpstreamAuthError("The ID token nonce does not match.")
         if not isinstance(claims["sub"], str) or not claims["sub"]:
             raise UpstreamAuthError("The ID token has no subject.")
         return claims
 
-    async def signing_key(
-        self, http: ClientSession, discovery: Discovery, kid: str | None, algorithm: str
-    ) -> jwt.PyJWK:
-        """Find the key in the JWKS.
+    async def verified_claims(
+        self,
+        http: ClientSession,
+        discovery: Discovery,
+        token: str,
+        kid: str | None,
+        algorithm: str,
+    ) -> dict:
+        """Decode the token with a key from the JWKS.
 
-        Fetch the JWKS again for an unknown key, but not more than once a minute.
+        When no key matches, or the signature does not match, fetch the JWKS
+        again and try once more. The provider can rotate a key under the same
+        kid, or replace its only key without a kid.
         """
         for refresh in (False, True):
-            if discovery.jwks is None or refresh:
-                if refresh and time.monotonic() - discovery.fetched_at < JWKS_REFRESH:
-                    break
-                discovery.jwks = await provider_json(
-                    http, "GET", discovery.jwks_uri, headers={"Accept": "application/json"}
+            jwks = await self.signing_keys(http, discovery, refresh=refresh)
+            if jwks is None:
+                break
+            key = self.find_key(jwks, kid, algorithm)
+            if key is None:
+                continue
+            try:
+                return jwt.decode(
+                    token,
+                    key,
+                    algorithms=[algorithm],
+                    audience=self.client_id,
+                    issuer=self.issuer,
+                    leeway=LEEWAY,
+                    options={"require": ["iss", "sub", "aud", "exp", "iat"]},
                 )
-                discovery.fetched_at = time.monotonic()
-            found = self.find_key(discovery.jwks, kid, algorithm)
-            if found is not None:
-                return found
-        raise UpstreamAuthError("The ID token signing key is unknown.")
+            except jwt.InvalidSignatureError:
+                continue
+            except jwt.InvalidTokenError as error:
+                raise UpstreamAuthError("The ID token is not valid.") from error
+        raise UpstreamAuthError("No provider key verifies the ID token signature.")
+
+    async def signing_keys(
+        self, http: ClientSession, discovery: Discovery, *, refresh: bool
+    ) -> Mapping[str, Any] | None:
+        """Return the JWKS, or None when a refresh is not permitted yet.
+
+        Fetch the JWKS for the first use. With refresh, fetch it again, but not
+        more than once a minute. A caller that waited for another fetch uses
+        its result and does not fetch again.
+        """
+        seen = discovery.fetched_at
+        async with self.fetching:
+            if discovery.jwks is not None and (not refresh or discovery.fetched_at != seen):
+                return discovery.jwks
+            if refresh and time.monotonic() - discovery.fetched_at < JWKS_REFRESH:
+                return None
+            discovery.jwks = await provider_json(
+                http, "GET", discovery.jwks_uri, headers={"Accept": "application/json"}
+            )
+            discovery.fetched_at = time.monotonic()
+            return discovery.jwks
 
     @staticmethod
     def find_key(jwks: Mapping[str, Any], kid: str | None, algorithm: str) -> jwt.PyJWK | None:

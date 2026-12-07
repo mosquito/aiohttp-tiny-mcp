@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import time
@@ -18,7 +19,7 @@ from jwt.algorithms import RSAAlgorithm
 from yarl import URL
 
 from aiohttp_tiny_mcp import Endpoint, Principal, Registry
-from aiohttp_tiny_mcp.oauth import OAuthClient, OAuthProvider, OAuthServer
+from aiohttp_tiny_mcp.oauth import OAuthClient, OAuthProvider, OAuthServer, UpstreamAuthError
 from aiohttp_tiny_mcp.oauth.oidc import OIDC, no_profile
 from aiohttp_tiny_mcp.oauth.server import challenge
 from tests.oauth.helpers import Nothing
@@ -293,11 +294,16 @@ async def test_userinfo_of_another_subject_is_refused(idp, unused_tcp_port):
         assert idp.fetches["token"] == 1
 
 
-def unsigned(claims):
-    def part(value):
-        return base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=").decode()
+def part(value):
+    return base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=").decode()
 
+
+def unsigned(claims):
     return part({"alg": "none", "typ": "JWT", "kid": "k1"}) + "." + part(claims) + "."
+
+
+def list_algorithm(claims):
+    return part({"alg": ["RS256"], "kid": "k1"}) + "." + part(claims) + "." + part("signature")
 
 
 @pytest.mark.parametrize(
@@ -315,6 +321,9 @@ def unsigned(claims):
         pytest.param({"claims": {"iat": int(time.time()) + 3600}}, id="future-iat"),
         pytest.param({"claims": {"nonce": "x" * 43}}, id="nonce"),
         pytest.param({"claims": {"nonce": None}}, id="no-nonce"),
+        pytest.param({"claims": {"nonce": "нонс"}}, id="non-ascii-nonce"),
+        pytest.param({"claims": {"nonce": "\ud800"}}, id="surrogate-nonce"),
+        pytest.param({"raw_token": list_algorithm}, id="algorithm-not-string"),
         pytest.param({"claims": {"sub": None}}, id="no-subject"),
         pytest.param({"claims": {"sub": ""}}, id="empty-subject"),
         pytest.param({"algorithm": "HS256"}, id="symmetric"),
@@ -376,6 +385,7 @@ async def test_discovery_failure_is_retried_on_the_next_sign_in(idp, unused_tcp_
         pytest.param({"jwks_uri": None}, id="no-jwks"),
         pytest.param({"token_endpoint": "ftp://example.com/token"}, id="bad-endpoint"),
         pytest.param({"id_token_signing_alg_values_supported": ["HS256", "none"]}, id="no-alg"),
+        pytest.param({"id_token_signing_alg_values_supported": [{}]}, id="alg-not-string"),
         pytest.param({"id_token_signing_alg_values_supported": "RS256"}, id="alg-not-list"),
         pytest.param(
             {"token_endpoint_auth_methods_supported": ["private_key_jwt"]}, id="no-secret-method"
@@ -514,3 +524,64 @@ def test_unknown_client_authentication_method_is_refused():
             profile=no_profile,
             token_endpoint_auth_method="private_key_jwt",
         )
+
+
+async def test_non_string_algorithms_in_discovery_are_ignored(idp, unused_tcp_port):
+    idp.discovery = {"id_token_signing_alg_values_supported": [{}, ["RS256"], "RS256"]}
+    async with mcp_server(provider(idp), unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert "code" in callback.query
+
+
+def id_token(idp, nonce, *, kid="k1"):
+    now = int(time.time())
+    claims = {
+        "iss": idp.issuer,
+        "sub": "user-1",
+        "aud": CLIENT_ID,
+        "exp": now + 300,
+        "iat": now,
+        "nonce": nonce,
+    }
+    headers = {"kid": kid} if kid is not None else {}
+    return jwt.encode(claims, idp.key, algorithm="RS256", headers=headers)
+
+
+@pytest.mark.parametrize("kid", ["k1", None], ids=["same-kid", "no-kid"])
+async def test_a_key_replaced_without_a_new_kid_is_fetched_again(idp, kid):
+    oidc = provider(idp)
+    async with ClientSession() as http:
+        assert (await oidc.verify_id_token(http, id_token(idp, "n", kid=kid), nonce="n"))["sub"]
+        idp.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        oidc.discovery.fetched_at -= 120
+        assert (await oidc.verify_id_token(http, id_token(idp, "n", kid=kid), nonce="n"))["sub"]
+        assert idp.fetches["jwks"] == 2
+        # A second replacement within a minute is not fetched.
+        idp.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        with pytest.raises(UpstreamAuthError):
+            await oidc.verify_id_token(http, id_token(idp, "n", kid=kid), nonce="n")
+        assert idp.fetches["jwks"] == 2
+
+
+async def test_concurrent_sign_ins_fetch_discovery_and_keys_once(idp):
+    oidc = provider(idp)
+    async with ClientSession() as http:
+        await asyncio.gather(
+            *(
+                oidc.authorization_url(
+                    http, redirect_uri="https://mcp.example/cb", state="s", challenge="c", nonce="n"
+                )
+                for _ in range(5)
+            )
+        )
+        assert idp.fetches["discovery"] == 1
+        await asyncio.gather(
+            *(oidc.verify_id_token(http, id_token(idp, "n"), nonce="n") for _ in range(5))
+        )
+        assert idp.fetches["jwks"] == 1
+        idp.kid = idp.jwks_kids[0] = "k2"
+        oidc.discovery.fetched_at -= 120
+        await asyncio.gather(
+            *(oidc.verify_id_token(http, id_token(idp, "n", kid="k2"), nonce="n") for _ in range(5))
+        )
+        assert idp.fetches["jwks"] == 2
