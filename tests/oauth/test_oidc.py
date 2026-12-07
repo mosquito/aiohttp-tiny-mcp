@@ -46,6 +46,8 @@ async def idp():
         codes={},
         fetches=Counter(),
         client_auth=[],
+        jwks_status=200,
+        token_queries=[],
     )
     app = web.Application()
 
@@ -66,6 +68,8 @@ async def idp():
 
     async def jwks(request):
         state.fetches["jwks"] += 1
+        if state.jwks_status != 200:
+            raise web.HTTPServiceUnavailable()
         public = json.loads(RSAAlgorithm.to_jwk(state.key.public_key()))
         return web.json_response(
             {"keys": [{**public, "kid": kid, "use": "sig"} for kid in state.jwks_kids]}
@@ -73,6 +77,7 @@ async def idp():
 
     async def token(request):
         body = dict(await request.post())
+        state.token_queries.append(dict(request.query))
         assert body["client_id"] == CLIENT_ID
         if "Authorization" in request.headers:
             scheme, encoded = request.headers["Authorization"].split(" ")
@@ -122,6 +127,12 @@ async def idp():
         state.origin = str(server.make_url("")).rstrip("/")
         state.issuer = state.origin
         yield state
+
+
+def age(oidc, seconds):
+    """Move the JWKS fetch and the last fetch attempt into the past."""
+    oidc.discovery.fetched_at -= seconds
+    oidc.discovery.attempted_at -= seconds
 
 
 def account(identity):
@@ -358,7 +369,7 @@ async def test_rotated_key_is_fetched_again_at_most_once_a_minute(idp, unused_tc
     async with mcp_server(oidc, unused_tcp_port) as (server, client):
         assert "code" in (await sign_in(server, client, idp))[0].query
         idp.kid = idp.jwks_kids[0] = "k2"
-        oidc.discovery.fetched_at -= 120
+        age(oidc, 120)
         assert "code" in (await sign_in(server, client, idp))[0].query
         assert idp.fetches["jwks"] == 2
         idp.kid = "k3"
@@ -553,7 +564,7 @@ async def test_a_key_replaced_without_a_new_kid_is_fetched_again(idp, kid):
     async with ClientSession() as http:
         assert (await oidc.verify_id_token(http, id_token(idp, "n", kid=kid), nonce="n"))["sub"]
         idp.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        oidc.discovery.fetched_at -= 120
+        age(oidc, 120)
         assert (await oidc.verify_id_token(http, id_token(idp, "n", kid=kid), nonce="n"))["sub"]
         assert idp.fetches["jwks"] == 2
         # A second replacement within a minute is not fetched.
@@ -580,8 +591,54 @@ async def test_concurrent_sign_ins_fetch_discovery_and_keys_once(idp):
         )
         assert idp.fetches["jwks"] == 1
         idp.kid = idp.jwks_kids[0] = "k2"
-        oidc.discovery.fetched_at -= 120
+        age(oidc, 120)
         await asyncio.gather(
             *(oidc.verify_id_token(http, id_token(idp, "n", kid="k2"), nonce="n") for _ in range(5))
         )
         assert idp.fetches["jwks"] == 2
+
+
+async def test_a_jwks_older_than_five_minutes_is_fetched_again(idp):
+    oidc = provider(idp)
+    async with ClientSession() as http:
+        await oidc.verify_id_token(http, id_token(idp, "n"), nonce="n")
+        await oidc.verify_id_token(http, id_token(idp, "n"), nonce="n")
+        assert idp.fetches["jwks"] == 1
+        # The provider removes key k1, for example after a compromise.
+        idp.jwks_kids = ["k2"]
+        age(oidc, 301)
+        with pytest.raises(UpstreamAuthError):
+            await oidc.verify_id_token(http, id_token(idp, "n"), nonce="n")
+        assert idp.fetches["jwks"] == 2
+
+
+async def test_failed_jwks_fetches_wait_a_minute(idp):
+    oidc = provider(idp)
+    async with ClientSession() as http:
+        await oidc.verify_id_token(http, id_token(idp, "n"), nonce="n")
+        idp.jwks_status = 503
+        idp.kid = idp.jwks_kids[0] = "k2"
+        age(oidc, 120)
+        for _ in range(3):
+            with pytest.raises(UpstreamAuthError):
+                await oidc.verify_id_token(http, id_token(idp, "n", kid="k2"), nonce="n")
+        assert idp.fetches["jwks"] == 2
+        # Keys that are still young keep working while the provider fails.
+        idp.kid = "k1"
+        idp.jwks_kids = ["k1"]
+        assert (await oidc.verify_id_token(http, id_token(idp, "n"), nonce="n"))["sub"]
+        assert idp.fetches["jwks"] == 2
+
+
+async def test_metadata_url_and_token_endpoint_can_have_a_query(idp, unused_tcp_port):
+    idp.discovery = {"token_endpoint": idp.origin + "/token?tenant=t1"}
+    oidc = OIDC(
+        idp.issuer,
+        CLIENT_ID,
+        "idp-secret",
+        metadata_url=idp.origin + "/.well-known/openid-configuration?p=signin",
+    )
+    async with mcp_server(oidc, unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert "code" in callback.query
+        assert idp.token_queries == [{"tenant": "t1"}]

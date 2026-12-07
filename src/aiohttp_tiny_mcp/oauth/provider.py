@@ -88,7 +88,7 @@ class OAuthProvider:
 
     def __post_init__(self) -> None:
         checked_url(self.authorize_url, query=True)
-        checked_url(self.token_url)
+        checked_url(self.token_url, query=True)
         if not self.client_id:
             raise ValueError("the provider client ID is required")
         if self.token_endpoint_auth_method not in TOKEN_AUTH_METHODS:

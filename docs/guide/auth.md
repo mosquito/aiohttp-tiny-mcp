@@ -758,9 +758,11 @@ The provider always verifies the ID token:
 - `nonce` must equal the value that the server sent for this sign-in.
 - `sub` must be a non-empty string.
 
-When no cached key matches the token, or the signature does not match, the
-provider fetches `jwks_uri` again, but not more than once a minute. So a key
-that the provider rotates under the same key ID is also found. Each process
+The provider keeps the key set for five minutes, so a key that the provider
+removes stops working within this time. When no cached key matches the token,
+or the signature does not match, the provider fetches `jwks_uri` again. So a
+key that the provider rotates under the same key ID is also found. A fetch
+starts not more than once a minute, also after a failed fetch. Each process
 keeps its own copy of the discovery document and the key set. These are public
 provider data, so processes and hosts do not need to share them.
 

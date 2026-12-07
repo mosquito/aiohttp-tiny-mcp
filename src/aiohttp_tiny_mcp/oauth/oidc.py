@@ -20,6 +20,8 @@ from yarl import URL
 from .provider import Identity, OAuthProvider, UpstreamAuthError, checked_url, provider_json
 
 LEEWAY = 60
+# PyJWKClient uses the same JWKS lifetime. A key that the provider removes stops working after it.
+JWKS_MAX_AGE = 300
 JWKS_REFRESH = 60
 # Symmetric algorithms need the client secret as the key. The "none" algorithm has no signature.
 ASYMMETRIC = frozenset(
@@ -48,6 +50,7 @@ class Discovery:
     userinfo_endpoint: str
     jwks: Mapping[str, Any] | None = None
     fetched_at: float = field(default=float("-inf"))
+    attempted_at: float = field(default=float("-inf"))
 
 
 async def no_profile(tokens: dict[str, Any], http: ClientSession) -> Identity:
@@ -88,7 +91,7 @@ class OIDC(OAuthProvider):
         if "nonce" in (extra_authorize_params or {}):
             raise ValueError("the provider sets the nonce for each sign-in")
         metadata_url = metadata_url or issuer.rstrip("/") + "/.well-known/openid-configuration"
-        checked_url(metadata_url)
+        checked_url(metadata_url, query=True)
         # The issuer is a placeholder until discovery supplies the real endpoints.
         super().__init__(
             name=name,
@@ -269,18 +272,22 @@ class OIDC(OAuthProvider):
     async def signing_keys(
         self, http: ClientSession, discovery: Discovery, *, refresh: bool
     ) -> Mapping[str, Any] | None:
-        """Return the JWKS, or None when a refresh is not permitted yet.
+        """Return a JWKS younger than JWKS_MAX_AGE, or None when no fetch is permitted yet.
 
-        Fetch the JWKS for the first use. With refresh, fetch it again, but not
-        more than once a minute. A caller that waited for another fetch uses
-        its result and does not fetch again.
+        Fetch the JWKS when it is missing or too old. With refresh, fetch it
+        again also when it is still young. Start a fetch not more than once a
+        minute, also after a failed fetch. A caller that waited for another
+        fetch uses its result and does not fetch again.
         """
         seen = discovery.fetched_at
         async with self.fetching:
-            if discovery.jwks is not None and (not refresh or discovery.fetched_at != seen):
+            now = time.monotonic()
+            young = discovery.jwks is not None and now - discovery.fetched_at < JWKS_MAX_AGE
+            if young and (not refresh or discovery.fetched_at != seen):
                 return discovery.jwks
-            if refresh and time.monotonic() - discovery.fetched_at < JWKS_REFRESH:
+            if now - discovery.attempted_at < JWKS_REFRESH:
                 return None
+            discovery.attempted_at = now
             discovery.jwks = await provider_json(
                 http, "GET", discovery.jwks_uri, headers={"Accept": "application/json"}
             )
