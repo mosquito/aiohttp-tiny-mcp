@@ -489,6 +489,8 @@ endpoint is required for the console.
 Provider integration has two independent callbacks:
 
 1. `OAuthProvider.profile(tokens, http)` calls the provider and returns a verified `Identity`.
+   `OIDC` gets the identity from the ID token instead, see
+   [OpenID Connect sign-in](#openid-connect-sign-in).
 2. `OAuthServer(identity=...)` maps that identity to an application `Principal`.
 
 Keep provider response parsing in the first callback and application permissions
@@ -557,17 +559,17 @@ or response formats need an `OAuthProvider` subclass with these extension points
 
 | Extension point | Contract |
 | --- | --- |
-| `authorization_url(*, redirect_uri, state, challenge) -> str` | Build the provider redirect. Preserve state, the exact callback, and PKCE S256. |
+| `async authorization_url(http, *, redirect_uri, state, challenge, nonce) -> str` | Build the provider redirect. Preserve state, the exact callback, and PKCE S256. Send `nonce` if the provider issues ID tokens. |
 | `async exchange(http, *, code, redirect_uri, verifier) -> dict` | Exchange the code using the provider's required authentication and parse its response. |
 | `profile(tokens, http)` constructor argument | Fetch and validate the account, then return `Identity`. |
+| `async identify(tokens, http, *, nonce) -> Identity` | Return the verified identity. The default calls `profile`; `OIDC` checks the ID token and its nonce. |
+| `token_endpoint_auth_method` constructor argument | Send the client secret in the form (`client_secret_post`, the default) or in a Basic header (`client_secret_basic`). |
 | `extra_authorize_params` constructor argument | Add provider-specific authorization parameters; reserved OAuth parameters retain the library's values. |
 
-These hooks adapt an authorization-code provider. The library does not currently
-supply OIDC discovery or ID-token validation, SAML, device flow, or a general
-refresh interface. An OIDC integration must validate its ID token with an OIDC
-implementation; decoding its payload does not verify identity. For an existing
-application login or another credential scheme, use
-[custom authentication](#custom-authentication) instead.
+These hooks adapt an authorization-code provider. For an OpenID Connect provider,
+use [`OIDC`](#openid-connect-sign-in). The library does not supply SAML, device
+flow, or a general refresh interface. For an existing application login or another
+credential scheme, use [custom authentication](#custom-authentication) instead.
 
 ## GitHub sign-in
 
@@ -692,6 +694,106 @@ GitHub supports PKCE and can return either non-expiring tokens or expiring token
 with a refresh token. The provider handles both response shapes. See
 [GitHub's OAuth App flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)
 for application registration and provider settings.
+
+## OpenID Connect sign-in
+
+`OIDC` from `aiohttp_tiny_mcp.oauth.oidc` signs in through any OpenID Connect
+provider that publishes a discovery document and a JWKS. Install
+`aiohttp-tiny-mcp[jwt]` to use it. Configure `OAuthServer`, MCP clients, and the
+console as in the [GitHub example](#github-sign-in).
+
+<!-- name: async test_oidc_configuration -->
+```python
+from aiohttp_tiny_mcp import Endpoint, Principal, Registry
+from aiohttp_tiny_mcp.oauth import Identity, OAuthClient, OAuthServer
+from aiohttp_tiny_mcp.oauth.oidc import OIDC
+
+
+def account(identity: Identity) -> Principal | None:
+    name = identity.claims.get("preferred_username")
+    if not isinstance(name, str) or not name:
+        return None
+    return Principal(
+        subject=name,
+        scopes=frozenset({"reports:read"}),
+        claims={"email": identity.claims.get("email")},
+    )
+
+
+oauth = OAuthServer(
+    issuer="https://mcp.example.com/oauth",
+    provider=OIDC(
+        "https://auth.example.com",
+        client_id="mcp",
+        client_secret="YOUR_CLIENT_SECRET",
+        userinfo=True,
+    ),
+    resource="https://mcp.example.com/mcp",
+    clients=[
+        OAuthClient("console", ["https://mcp.example.com/console/oauth-callback"]),
+    ],
+    scopes=["reports:read"],
+    identity=account,
+)
+registry = Registry("reports", "1.0", auth=oauth.resource(required_scopes=["reports:read"]))
+app = Endpoint(registry).app("/mcp")
+oauth.setup(app)
+```
+
+Register `https://mcp.example.com/oauth/callback` as the redirect URI at the
+provider. The provider is created without network access. The first sign-in
+fetches `/.well-known/openid-configuration` below the issuer and keeps the
+document. If the provider is unavailable, the application still starts. The MCP
+client then receives `temporarily_unavailable`, and the next sign-in tries
+discovery again.
+
+The provider always verifies the ID token:
+
+- The signature must match a key from `jwks_uri`. Only the asymmetric algorithms
+  in `id_token_signing_alg_values_supported` are accepted; without this field,
+  only `RS256`. Unsigned tokens and HMAC algorithms are refused.
+- `iss` must equal the configured issuer, and `aud` must contain the client ID.
+  When `aud` has several values, or `azp` is present, `azp` must equal the client ID.
+- `exp` and `iat` are required and are checked with 60 seconds of leeway.
+- `nonce` must equal the value that the server sent for this sign-in.
+- `sub` must be a non-empty string.
+
+For a key ID that is not in the cached key set, the provider fetches `jwks_uri`
+again, but not more than once a minute.
+
+`Identity.sub` is the ID token `sub`, and `Identity.provider` is the issuer.
+`Identity.claims` holds all verified ID token claims. With `userinfo=True`, the
+provider also calls `userinfo_endpoint` with the provider access token. The
+userinfo `sub` must equal the ID token `sub`. The claims of both responses are
+merged, and ID token claims take precedence. The userinfo response must be JSON;
+signed userinfo responses are not supported.
+
+The default scopes are `openid profile email`. `openid` is required. Use
+`extra_authorize_params` for provider-specific parameters such as `prompt`; the
+server sets `nonce` itself. Set `metadata_url` when the server reaches the
+provider at another address than its public issuer, for example a container
+host name. The discovery document must still name the configured issuer.
+
+### Provider setup
+
+Register a confidential client at the provider with these settings:
+
+- Redirect URI: the server's `issuer` followed by `/callback`, for example
+  `https://mcp.example.com/oauth/callback`.
+- Grant type `authorization_code` and response type `code`.
+- PKCE with the `S256` method. The server always sends a code challenge.
+- Scopes that include `openid`, plus the scopes that supply the claims your
+  `identity` hook reads.
+- An asymmetric ID token signing algorithm, for example `RS256` or `ES256`.
+- Client authentication with a client secret. The provider uses
+  `client_secret_basic` when `token_endpoint_auth_methods_supported` contains it
+  or is absent, and `client_secret_post` otherwise. Discovery fails when the
+  provider supports neither method.
+
+Some providers put profile claims such as `preferred_username` or `email` only
+in the userinfo response, not in the ID token. For such a provider, set
+`userinfo=True`. The provider remains the identity source. The MCP server issues
+its own tokens, and provider tokens are not MCP credentials.
 
 ## Mapping accounts and roles
 

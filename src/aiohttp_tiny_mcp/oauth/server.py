@@ -25,6 +25,7 @@ from .provider import Identity, OAuthProvider, UpstreamAuthError, checked_url
 from .tokens import OpaqueTokens
 
 FLOW_TTL = 300
+UNAVAILABLE = ("temporarily_unavailable", "The identity provider could not complete sign-in.")
 OPAQUE = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 VERIFIER = re.compile(r"[A-Za-z0-9._~-]{43,128}\Z")
 SCOPE = re.compile(r"[\x21\x23-\x5b\x5d-\x7e]+\Z")
@@ -220,6 +221,13 @@ class OAuthServer:
             for route in server.routes()
         )
 
+    @property
+    def http(self) -> ClientSession:
+        """Return the upstream HTTP session that setup() manages."""
+        if self._http is None:
+            raise RuntimeError("use OAuthServer.setup() or install its cleanup_ctx")
+        return self._http
+
     def key(self, kind: str, token: str) -> str:
         return self.prefix + kind + "/" + digest(token)
 
@@ -322,9 +330,14 @@ class OAuthServer:
 
     async def start_upstream(self, flow: Mapping[str, Any]) -> web.Response:
         verifier = secrets.token_urlsafe(32)
-        state = await self.put("upstream", {**flow, "verifier": verifier})
-        target = self.provider.authorization_url(
-            redirect_uri=self.callback_url, state=state, challenge=challenge(verifier)
+        nonce = secrets.token_urlsafe(32)
+        state = await self.put("upstream", {**flow, "verifier": verifier, "nonce": nonce})
+        target = await self.provider.authorization_url(
+            self.http,
+            redirect_uri=self.callback_url,
+            state=state,
+            challenge=challenge(verifier),
+            nonce=nonce,
         )
         return web.Response(status=303, headers={**PRIVATE_HEADERS, "Location": target})
 
@@ -361,13 +374,17 @@ class OAuthServer:
             )
             if not client.require_consent:
                 return self.bind_cookie(await self.start_upstream(flow), flow, browser)
+            # The provider can discover its endpoints here, before the consent page.
+            upstream = await self.provider.authorization_url(
+                self.http, redirect_uri=self.callback_url, state="", challenge="", nonce=""
+            )
             ticket = await self.put("consent", flow)
             action = escape(self.base_path + "/authorize", quote=True)
             # Chrome applies form-action to the POST's redirect chain as well.
             form_origins = " ".join(
                 sorted(
                     {
-                        str(URL(self.provider.authorize_url).origin()),
+                        str(URL(upstream).origin()),
                         str(URL(redirect_uri).origin()),
                     }
                 )
@@ -400,6 +417,11 @@ class OAuthServer:
                 },
             )
             return self.bind_cookie(response, flow, browser)
+        except UpstreamAuthError:
+            error = OAuthFailure(*UNAVAILABLE)
+            if flow is not None:
+                return self.redirect(flow, error=error.error, error_description=error.description)
+            return self.failure(error)
         except OAuthFailure as error:
             if flow is not None:
                 return self.redirect(flow, error=error.error, error_description=error.description)
@@ -419,7 +441,14 @@ class OAuthServer:
             await self.take("consent", ticket, record)
             if params.get("decision") != "allow":
                 return self.clear_cookie(self.redirect(flow, error="access_denied"), flow)
-            return await self.start_upstream(flow)
+            try:
+                return await self.start_upstream(flow)
+            except UpstreamAuthError:
+                error = OAuthFailure(*UNAVAILABLE)
+                return self.clear_cookie(
+                    self.redirect(flow, error=error.error, error_description=error.description),
+                    flow,
+                )
         except OAuthFailure as error:
             return self.failure(error)
 
@@ -434,15 +463,13 @@ class OAuthServer:
             flow = record.data
             if "error" in params or not params.get("code"):
                 raise OAuthFailure("access_denied", "Sign-in was not completed.")
-            if self._http is None:
-                raise RuntimeError("use OAuthServer.setup() or install its cleanup_ctx")
             tokens = await self.provider.exchange(
-                self._http,
+                self.http,
                 code=params["code"],
                 redirect_uri=self.callback_url,
                 verifier=flow["verifier"],
             )
-            identity = await self.provider.profile(tokens, self._http)
+            identity = await self.provider.identify(tokens, self.http, nonce=flow["nonce"])
             if not identity.sub or not identity.provider:
                 raise UpstreamAuthError("The identity provider returned an empty identity.")
             principal = (
@@ -484,9 +511,7 @@ class OAuthServer:
             code = await self.put("code", {**flow, "principal": value, "upstream": tokens})
             return self.clear_cookie(self.redirect(flow, code=code), flow)
         except UpstreamAuthError:
-            error = OAuthFailure(
-                "temporarily_unavailable", "The identity provider could not complete sign-in."
-            )
+            error = OAuthFailure(*UNAVAILABLE)
         except OAuthFailure as refusal:
             error = refusal
         if flow is not None:
