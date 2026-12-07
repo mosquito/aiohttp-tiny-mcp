@@ -5,12 +5,16 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+from base64 import b64encode
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote
 
 from aiohttp import ClientError, ClientSession
 from yarl import URL
+
+TOKEN_AUTH_METHODS = ("client_secret_post", "client_secret_basic")
 
 
 class UpstreamAuthError(Exception):
@@ -80,14 +84,22 @@ class OAuthProvider:
     profile: Callable[[dict[str, Any], ClientSession], Awaitable[Identity]]
     client_secret: str = field(default="", repr=False)
     extra_authorize_params: Mapping[str, str] = field(default_factory=dict)
+    token_endpoint_auth_method: str = "client_secret_post"
 
     def __post_init__(self) -> None:
         checked_url(self.authorize_url, query=True)
-        checked_url(self.token_url)
+        checked_url(self.token_url, query=True)
         if not self.client_id:
             raise ValueError("the provider client ID is required")
+        if self.token_endpoint_auth_method not in TOKEN_AUTH_METHODS:
+            raise ValueError(
+                "token_endpoint_auth_method must be one of " + ", ".join(TOKEN_AUTH_METHODS)
+            )
 
-    def authorization_url(self, *, redirect_uri: str, state: str, challenge: str) -> str:
+    async def authorization_url(
+        self, http: ClientSession, *, redirect_uri: str, state: str, challenge: str, nonce: str
+    ) -> str:
+        """Build the provider redirect. This class does not send the nonce."""
         params = {
             **self.extra_authorize_params,
             "response_type": "code",
@@ -111,15 +123,14 @@ class OAuthProvider:
             "redirect_uri": redirect_uri,
             "code_verifier": verifier,
         }
-        if self.client_secret:
+        headers = {"Accept": "application/json"}
+        if self.client_secret and self.token_endpoint_auth_method == "client_secret_basic":
+            # RFC 6749 section 2.3.1 encodes both values before Basic encoding.
+            pair = quote(self.client_id, safe="") + ":" + quote(self.client_secret, safe="")
+            headers["Authorization"] = "Basic " + b64encode(pair.encode()).decode()
+        elif self.client_secret:
             form["client_secret"] = self.client_secret
-        data = await provider_json(
-            http,
-            "POST",
-            self.token_url,
-            headers={"Accept": "application/json"},
-            data=form,
-        )
+        data = await provider_json(http, "POST", self.token_url, headers=headers, data=form)
         token = data.get("access_token")
         if not isinstance(token, str) or not token or len(token) > 8192:
             raise UpstreamAuthError("The identity provider returned no valid access token.")
@@ -134,3 +145,9 @@ class OAuthProvider:
         if "scope" in data and not isinstance(data["scope"], str):
             raise UpstreamAuthError("The identity provider returned an invalid scope.")
         return data
+
+    async def identify(
+        self, tokens: dict[str, Any], http: ClientSession, *, nonce: str
+    ) -> Identity:
+        """Return the verified identity. This class calls profile and ignores the nonce."""
+        return await self.profile(tokens, http)

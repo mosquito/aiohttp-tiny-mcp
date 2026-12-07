@@ -1,0 +1,644 @@
+"""OpenID Connect sign-in against a local identity provider with real RSA signatures."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import time
+from collections import Counter
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+
+import jwt
+import pytest
+from aiohttp import ClientSession, web
+from aiohttp.test_utils import TestClient, TestServer
+from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.algorithms import RSAAlgorithm
+from yarl import URL
+
+from aiohttp_tiny_mcp import Endpoint, Principal, Registry
+from aiohttp_tiny_mcp.oauth import OAuthClient, OAuthProvider, OAuthServer, UpstreamAuthError
+from aiohttp_tiny_mcp.oauth.oidc import OIDC, no_profile
+from aiohttp_tiny_mcp.oauth.server import challenge
+from tests.oauth.helpers import Nothing
+
+CLIENT_ID = "mcp-oidc"
+VERIFIER = "v" * 43
+
+
+@pytest.fixture
+async def idp():
+    """An OIDC provider. Tests change its fields to produce invalid responses."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    state = SimpleNamespace(
+        key=key,
+        kid="k1",
+        jwks_kids=["k1"],
+        algorithm="RS256",
+        header={},
+        claims={},
+        raw_token=None,
+        id_token=True,
+        discovery={},
+        userinfo={"sub": "user-1", "preferred_username": "alice-info", "groups": ["dev"]},
+        codes={},
+        fetches=Counter(),
+        client_auth=[],
+        jwks_status=200,
+        token_queries=[],
+    )
+    app = web.Application()
+
+    async def discovery(request):
+        state.fetches["discovery"] += 1
+        return web.json_response(
+            {
+                "issuer": state.issuer,
+                "authorization_endpoint": state.origin + "/authorize",
+                "token_endpoint": state.origin + "/token",
+                "jwks_uri": state.origin + "/jwks",
+                "userinfo_endpoint": state.origin + "/userinfo",
+                "response_types_supported": ["code"],
+                "id_token_signing_alg_values_supported": ["RS256"],
+                **state.discovery,
+            }
+        )
+
+    async def jwks(request):
+        state.fetches["jwks"] += 1
+        if state.jwks_status != 200:
+            raise web.HTTPServiceUnavailable()
+        public = json.loads(RSAAlgorithm.to_jwk(state.key.public_key()))
+        return web.json_response(
+            {"keys": [{**public, "kid": kid, "use": "sig"} for kid in state.jwks_kids]}
+        )
+
+    async def token(request):
+        body = dict(await request.post())
+        state.token_queries.append(dict(request.query))
+        assert body["client_id"] == CLIENT_ID
+        if "Authorization" in request.headers:
+            scheme, encoded = request.headers["Authorization"].split(" ")
+            assert scheme == "Basic"
+            assert base64.b64decode(encoded) == f"{CLIENT_ID}:idp-secret".encode()
+            assert "client_secret" not in body
+            state.client_auth.append("client_secret_basic")
+        else:
+            assert body["client_secret"] == "idp-secret"
+            state.client_auth.append("client_secret_post")
+        nonce = state.codes.pop(body["code"])
+        now = int(time.time())
+        claims = {
+            "iss": state.issuer,
+            "sub": "user-1",
+            "aud": CLIENT_ID,
+            "exp": now + 300,
+            "iat": now,
+            "nonce": nonce,
+            "preferred_username": "alice",
+            "email": "alice@example.com",
+            **state.claims,
+        }
+        claims = {name: value for name, value in claims.items() if value is not None}
+        header = {"kid": state.kid, **state.header}
+        signed = jwt.encode(
+            claims,
+            state.key if state.algorithm.startswith("RS") else "s" * 32,
+            algorithm=state.algorithm,
+            headers={name: value for name, value in header.items() if value is not None},
+        )
+        response = {"access_token": "idp-access", "token_type": "Bearer", "expires_in": 300}
+        if state.id_token:
+            response["id_token"] = state.raw_token(claims) if state.raw_token else signed
+        state.fetches["token"] += 1
+        return web.json_response(response)
+
+    async def userinfo(request):
+        assert request.headers["Authorization"] == "Bearer idp-access"
+        return web.json_response(state.userinfo)
+
+    app.router.add_get("/.well-known/openid-configuration", discovery)
+    app.router.add_get("/jwks", jwks)
+    app.router.add_post("/token", token)
+    app.router.add_get("/userinfo", userinfo)
+    async with TestServer(app) as server:
+        state.origin = str(server.make_url("")).rstrip("/")
+        state.issuer = state.origin
+        yield state
+
+
+def age(oidc, seconds):
+    """Move the JWKS fetch and the last fetch attempt into the past."""
+    oidc.discovery.fetched_at -= seconds
+    oidc.discovery.attempted_at -= seconds
+
+
+def account(identity):
+    """Name the account from preferred_username, as an application identity hook does."""
+    return Principal(
+        subject=identity.claims["preferred_username"],
+        scopes=frozenset({"read"}),
+        claims=dict(identity.claims),
+    )
+
+
+@asynccontextmanager
+async def mcp_server(provider, port, identity=account):
+    origin = f"http://127.0.0.1:{port}"
+    server = OAuthServer(
+        origin + "/oauth",
+        provider,
+        resource=origin + "/mcp",
+        clients=[OAuthClient("console", [origin + "/console/oauth-callback"])],
+        scopes=["read"],
+        identity=identity,
+    )
+    registry = Registry("private", "1", auth=server.resource(required_scopes=["read"]))
+
+    @registry.tool()
+    async def who(args: Nothing, principal: Principal) -> str:
+        return principal.subject or ""
+
+    app = Endpoint(registry).app()
+    server.setup(app)
+    async with TestClient(TestServer(app, port=port)) as client:
+        yield server, client
+
+
+def provider(idp, **options):
+    return OIDC(idp.issuer, CLIENT_ID, "idp-secret", **options)
+
+
+def parameters(server):
+    return {
+        "client_id": "console",
+        "redirect_uri": server.origin + "/console/oauth-callback",
+        "response_type": "code",
+        "resource": server.resource_url,
+        "code_challenge": challenge(VERIFIER),
+        "code_challenge_method": "S256",
+        "state": "client-state",
+        "scope": "read",
+    }
+
+
+async def sign_in(server, client, idp):
+    """Return the redirect to the MCP client and the redirect to the provider."""
+    response = await client.get(
+        "/oauth/authorize", params=parameters(server), allow_redirects=False
+    )
+    assert response.status == 303, await response.text()
+    target = URL(response.headers["Location"])
+    if target.query.get("error"):
+        return target, target
+    idp.codes["idp-code"] = target.query["nonce"]
+    response = await client.get(
+        "/oauth/callback",
+        params={"state": target.query["state"], "code": "idp-code"},
+        allow_redirects=False,
+    )
+    assert response.status == 303, await response.text()
+    return URL(response.headers["Location"]), target
+
+
+async def call_who(client, token):
+    response = await client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "who",
+                "arguments": {},
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+                },
+            },
+        },
+        headers={
+            "Authorization": f"Bearer {token}",
+            "MCP-Protocol-Version": "2026-07-28",
+            "Mcp-Method": "tools/call",
+            "Mcp-Name": "who",
+            "Accept": "application/json",
+        },
+    )
+    assert response.status == 200, await response.text()
+    return (await response.json())["result"]["content"][0]["text"]
+
+
+async def test_oidc_sign_in_names_the_account_from_a_claim(idp, unused_tcp_port):
+    seen = []
+
+    def identity(found):
+        seen.append(found)
+        return account(found)
+
+    async with mcp_server(provider(idp), unused_tcp_port, identity) as (server, client):
+        callback, target = await sign_in(server, client, idp)
+        assert target.with_query(None) == URL(idp.origin + "/authorize")
+        assert target.query["scope"] == "openid profile email"
+        assert target.query["client_id"] == CLIENT_ID
+        assert len(target.query["nonce"]) >= 43
+        assert callback.query["state"] == "client-state"
+        response = await client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "client_id": "console",
+                "code": callback.query["code"],
+                "code_verifier": VERIFIER,
+                "redirect_uri": server.origin + "/console/oauth-callback",
+                "resource": server.resource_url,
+            },
+        )
+        assert response.status == 200, await response.text()
+        token = (await response.json())["access_token"]
+        assert await call_who(client, token) == "alice"
+
+        assert seen[0].sub == "user-1"
+        assert seen[0].provider == idp.issuer
+        assert seen[0].claims["email"] == "alice@example.com"
+        assert "groups" not in seen[0].claims
+
+        await sign_in(server, client, idp)
+        assert idp.fetches == {"discovery": 1, "jwks": 1, "token": 2}
+        # Without token_endpoint_auth_methods_supported, discovery defaults to Basic.
+        assert idp.client_auth == ["client_secret_basic", "client_secret_basic"]
+
+
+async def test_without_kid_a_single_matching_key_is_used(idp, unused_tcp_port):
+    idp.header = {"kid": None}
+    async with mcp_server(provider(idp), unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert "code" in callback.query
+
+
+async def test_userinfo_adds_claims_and_id_token_claims_win(idp, unused_tcp_port):
+    seen = []
+
+    def identity(found):
+        seen.append(found)
+        return account(found)
+
+    async with mcp_server(provider(idp, userinfo=True), unused_tcp_port, identity) as (
+        server,
+        client,
+    ):
+        callback, _ = await sign_in(server, client, idp)
+        assert "code" in callback.query
+        assert seen[0].claims["groups"] == ["dev"]
+        assert seen[0].claims["preferred_username"] == "alice"
+
+
+async def test_userinfo_of_another_subject_is_refused(idp, unused_tcp_port):
+    idp.userinfo = {"sub": "user-2", "preferred_username": "mallory"}
+    async with mcp_server(provider(idp, userinfo=True), unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert callback.query["error"] == "temporarily_unavailable"
+        assert "code" not in callback.query
+        assert idp.fetches["token"] == 1
+
+
+def part(value):
+    return base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=").decode()
+
+
+def unsigned(claims):
+    return part({"alg": "none", "typ": "JWT", "kid": "k1"}) + "." + part(claims) + "."
+
+
+def list_algorithm(claims):
+    return part({"alg": ["RS256"], "kid": "k1"}) + "." + part(claims) + "." + part("signature")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param({"claims": {"iss": "https://other.example"}}, id="issuer"),
+        pytest.param({"claims": {"aud": "another-client"}}, id="audience"),
+        pytest.param({"claims": {"aud": [CLIENT_ID, "another"]}}, id="audiences-without-azp"),
+        pytest.param(
+            {"claims": {"aud": [CLIENT_ID, "another"], "azp": "another"}}, id="foreign-azp"
+        ),
+        pytest.param({"claims": {"azp": "another"}}, id="azp"),
+        pytest.param({"claims": {"exp": int(time.time()) - 120}}, id="expired"),
+        pytest.param({"claims": {"exp": None}}, id="no-expiry"),
+        pytest.param({"claims": {"iat": int(time.time()) + 3600}}, id="future-iat"),
+        pytest.param({"claims": {"nonce": "x" * 43}}, id="nonce"),
+        pytest.param({"claims": {"nonce": None}}, id="no-nonce"),
+        pytest.param({"claims": {"nonce": "нонс"}}, id="non-ascii-nonce"),
+        pytest.param({"claims": {"nonce": "\ud800"}}, id="surrogate-nonce"),
+        pytest.param({"raw_token": list_algorithm}, id="algorithm-not-string"),
+        pytest.param({"claims": {"sub": None}}, id="no-subject"),
+        pytest.param({"claims": {"sub": ""}}, id="empty-subject"),
+        pytest.param({"algorithm": "HS256"}, id="symmetric"),
+        pytest.param({"raw_token": unsigned}, id="unsigned"),
+        pytest.param({"kid": "unknown"}, id="unknown-key"),
+        pytest.param({"header": {"kid": None}, "jwks_kids": ["k1", "k2"]}, id="ambiguous-key"),
+        pytest.param({"id_token": False}, id="no-id-token"),
+    ],
+)
+async def test_invalid_id_tokens_are_refused(idp, unused_tcp_port, change):
+    for name, value in change.items():
+        setattr(idp, name, value)
+    async with mcp_server(provider(idp), unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert callback.query["error"] == "temporarily_unavailable"
+        assert callback.query["state"] == "client-state"
+        assert "code" not in callback.query
+        assert not any("/code/" in key for key in server.store.records)
+        # The provider answered, so the refusal comes from the ID token checks.
+        assert idp.fetches["token"] == 1
+
+
+async def test_expiry_within_leeway_is_accepted(idp, unused_tcp_port):
+    idp.claims = {"exp": int(time.time()) - 30}
+    async with mcp_server(provider(idp), unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert "code" in callback.query
+
+
+async def test_rotated_key_is_fetched_again_at_most_once_a_minute(idp, unused_tcp_port):
+    oidc = provider(idp)
+    async with mcp_server(oidc, unused_tcp_port) as (server, client):
+        assert "code" in (await sign_in(server, client, idp))[0].query
+        idp.kid = idp.jwks_kids[0] = "k2"
+        age(oidc, 120)
+        assert "code" in (await sign_in(server, client, idp))[0].query
+        assert idp.fetches["jwks"] == 2
+        idp.kid = "k3"
+        callback, _ = await sign_in(server, client, idp)
+        assert callback.query["error"] == "temporarily_unavailable"
+        assert idp.fetches["jwks"] == 2
+
+
+async def test_discovery_failure_is_retried_on_the_next_sign_in(idp, unused_tcp_port):
+    idp.discovery = {"issuer": "https://other.example"}
+    async with mcp_server(provider(idp), unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert callback.query["error"] == "temporarily_unavailable"
+        assert callback.query["state"] == "client-state"
+        idp.discovery = {}
+        callback, _ = await sign_in(server, client, idp)
+        assert "code" in callback.query
+        assert idp.fetches["discovery"] == 2
+
+
+@pytest.mark.parametrize(
+    "discovery",
+    [
+        pytest.param({"jwks_uri": None}, id="no-jwks"),
+        pytest.param({"token_endpoint": "ftp://example.com/token"}, id="bad-endpoint"),
+        pytest.param({"id_token_signing_alg_values_supported": ["HS256", "none"]}, id="no-alg"),
+        pytest.param({"id_token_signing_alg_values_supported": [{}]}, id="alg-not-string"),
+        pytest.param({"id_token_signing_alg_values_supported": "RS256"}, id="alg-not-list"),
+        pytest.param(
+            {"token_endpoint_auth_methods_supported": ["private_key_jwt"]}, id="no-secret-method"
+        ),
+        pytest.param(
+            {"token_endpoint_auth_methods_supported": "client_secret_basic"}, id="methods-not-list"
+        ),
+    ],
+)
+async def test_invalid_discovery_documents_are_refused(idp, unused_tcp_port, discovery):
+    idp.discovery = discovery
+    async with mcp_server(provider(idp), unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert callback.query["error"] == "temporarily_unavailable"
+
+
+async def test_userinfo_flag_requires_a_userinfo_endpoint(idp, unused_tcp_port):
+    idp.discovery = {"userinfo_endpoint": None}
+    async with mcp_server(provider(idp, userinfo=True), unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert callback.query["error"] == "temporarily_unavailable"
+
+
+async def test_metadata_url_reaches_a_provider_with_a_public_issuer(idp, unused_tcp_port):
+    idp.issuer = "https://id.example.com"
+    oidc = OIDC(
+        "https://id.example.com",
+        CLIENT_ID,
+        "idp-secret",
+        metadata_url=idp.origin + "/.well-known/openid-configuration",
+    )
+    async with mcp_server(oidc, unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert "code" in callback.query
+
+
+async def test_consent_page_allows_the_discovered_authorization_origin(idp, unused_tcp_port):
+    async with mcp_server(provider(idp), unused_tcp_port) as (server, client):
+        server.clients["console"] = OAuthClient(
+            "console", [server.origin + "/console/oauth-callback"], require_consent=True
+        )
+        response = await client.get("/oauth/authorize", params=parameters(server))
+        assert response.status == 200, await response.text()
+        assert idp.origin in response.headers["Content-Security-Policy"]
+
+
+async def test_provider_unreachable_before_consent_redirects_with_an_error(unused_tcp_port):
+    oidc = OIDC("http://127.0.0.1:9", CLIENT_ID, "idp-secret")
+    async with mcp_server(oidc, unused_tcp_port) as (server, client):
+        response = await client.get(
+            "/oauth/authorize", params=parameters(server), allow_redirects=False
+        )
+        assert response.status == 303
+        assert URL(response.headers["Location"]).query["error"] == "temporarily_unavailable"
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"scopes": ("profile",)},
+        {"extra_authorize_params": {"nonce": "fixed"}},
+        {"metadata_url": "ftp://example.com/metadata"},
+    ],
+)
+def test_invalid_configuration(options):
+    with pytest.raises(ValueError):
+        OIDC("https://id.example.com", CLIENT_ID, **options)
+
+
+def test_issuer_with_a_query_is_refused():
+    with pytest.raises(ValueError):
+        OIDC("https://id.example.com?tenant=1", CLIENT_ID)
+
+
+async def test_extra_authorize_params_are_sent(idp):
+    oidc = provider(idp, extra_authorize_params={"prompt": "consent"})
+    async with ClientSession() as http:
+        target = URL(
+            await oidc.authorization_url(
+                http, redirect_uri="https://mcp.example/cb", state="s", challenge="c", nonce="n"
+            )
+        )
+    assert target.query["prompt"] == "consent"
+    assert target.query["nonce"] == "n"
+
+
+@pytest.mark.parametrize(
+    "methods, expected",
+    [
+        (["client_secret_post"], "client_secret_post"),
+        (["client_secret_post", "client_secret_basic"], "client_secret_basic"),
+    ],
+)
+async def test_client_secret_method_comes_from_discovery(idp, unused_tcp_port, methods, expected):
+    idp.discovery = {"token_endpoint_auth_methods_supported": methods}
+    async with mcp_server(provider(idp), unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert "code" in callback.query
+        assert idp.client_auth == [expected]
+
+
+async def test_basic_client_authentication_encodes_credentials():
+    seen = []
+
+    async def token(request):
+        seen.append((request.headers["Authorization"], dict(await request.post())))
+        return web.json_response({"access_token": "a", "token_type": "Bearer"})
+
+    app = web.Application()
+    app.router.add_post("/token", token)
+    async with TestServer(app) as server, ClientSession() as http:
+        oauth = OAuthProvider(
+            name="Example",
+            authorize_url=str(server.make_url("/authorize")),
+            token_url=str(server.make_url("/token")),
+            client_id="id:1",
+            client_secret="s p/+",
+            scopes=(),
+            profile=no_profile,
+            token_endpoint_auth_method="client_secret_basic",
+        )
+        await oauth.exchange(http, code="c", redirect_uri="https://mcp.example/cb", verifier="v")
+    header, body = seen[0]
+    assert header == "Basic " + base64.b64encode(b"id%3A1:s%20p%2F%2B").decode()
+    assert "client_secret" not in body
+
+
+def test_unknown_client_authentication_method_is_refused():
+    with pytest.raises(ValueError):
+        OAuthProvider(
+            name="Example",
+            authorize_url="https://id.example.com/authorize",
+            token_url="https://id.example.com/token",
+            client_id="id",
+            scopes=(),
+            profile=no_profile,
+            token_endpoint_auth_method="private_key_jwt",
+        )
+
+
+async def test_non_string_algorithms_in_discovery_are_ignored(idp, unused_tcp_port):
+    idp.discovery = {"id_token_signing_alg_values_supported": [{}, ["RS256"], "RS256"]}
+    async with mcp_server(provider(idp), unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert "code" in callback.query
+
+
+def id_token(idp, nonce, *, kid="k1"):
+    now = int(time.time())
+    claims = {
+        "iss": idp.issuer,
+        "sub": "user-1",
+        "aud": CLIENT_ID,
+        "exp": now + 300,
+        "iat": now,
+        "nonce": nonce,
+    }
+    headers = {"kid": kid} if kid is not None else {}
+    return jwt.encode(claims, idp.key, algorithm="RS256", headers=headers)
+
+
+@pytest.mark.parametrize("kid", ["k1", None], ids=["same-kid", "no-kid"])
+async def test_a_key_replaced_without_a_new_kid_is_fetched_again(idp, kid):
+    oidc = provider(idp)
+    async with ClientSession() as http:
+        assert (await oidc.verify_id_token(http, id_token(idp, "n", kid=kid), nonce="n"))["sub"]
+        idp.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        age(oidc, 120)
+        assert (await oidc.verify_id_token(http, id_token(idp, "n", kid=kid), nonce="n"))["sub"]
+        assert idp.fetches["jwks"] == 2
+        # A second replacement within a minute is not fetched.
+        idp.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        with pytest.raises(UpstreamAuthError):
+            await oidc.verify_id_token(http, id_token(idp, "n", kid=kid), nonce="n")
+        assert idp.fetches["jwks"] == 2
+
+
+async def test_concurrent_sign_ins_fetch_discovery_and_keys_once(idp):
+    oidc = provider(idp)
+    async with ClientSession() as http:
+        await asyncio.gather(
+            *(
+                oidc.authorization_url(
+                    http, redirect_uri="https://mcp.example/cb", state="s", challenge="c", nonce="n"
+                )
+                for _ in range(5)
+            )
+        )
+        assert idp.fetches["discovery"] == 1
+        await asyncio.gather(
+            *(oidc.verify_id_token(http, id_token(idp, "n"), nonce="n") for _ in range(5))
+        )
+        assert idp.fetches["jwks"] == 1
+        idp.kid = idp.jwks_kids[0] = "k2"
+        age(oidc, 120)
+        await asyncio.gather(
+            *(oidc.verify_id_token(http, id_token(idp, "n", kid="k2"), nonce="n") for _ in range(5))
+        )
+        assert idp.fetches["jwks"] == 2
+
+
+async def test_a_jwks_older_than_five_minutes_is_fetched_again(idp):
+    oidc = provider(idp)
+    async with ClientSession() as http:
+        await oidc.verify_id_token(http, id_token(idp, "n"), nonce="n")
+        await oidc.verify_id_token(http, id_token(idp, "n"), nonce="n")
+        assert idp.fetches["jwks"] == 1
+        # The provider removes key k1, for example after a compromise.
+        idp.jwks_kids = ["k2"]
+        age(oidc, 301)
+        with pytest.raises(UpstreamAuthError):
+            await oidc.verify_id_token(http, id_token(idp, "n"), nonce="n")
+        assert idp.fetches["jwks"] == 2
+
+
+async def test_failed_jwks_fetches_wait_a_minute(idp):
+    oidc = provider(idp)
+    async with ClientSession() as http:
+        await oidc.verify_id_token(http, id_token(idp, "n"), nonce="n")
+        idp.jwks_status = 503
+        idp.kid = idp.jwks_kids[0] = "k2"
+        age(oidc, 120)
+        for _ in range(3):
+            with pytest.raises(UpstreamAuthError):
+                await oidc.verify_id_token(http, id_token(idp, "n", kid="k2"), nonce="n")
+        assert idp.fetches["jwks"] == 2
+        # Keys that are still young keep working while the provider fails.
+        idp.kid = "k1"
+        idp.jwks_kids = ["k1"]
+        assert (await oidc.verify_id_token(http, id_token(idp, "n"), nonce="n"))["sub"]
+        assert idp.fetches["jwks"] == 2
+
+
+async def test_metadata_url_and_token_endpoint_can_have_a_query(idp, unused_tcp_port):
+    idp.discovery = {"token_endpoint": idp.origin + "/token?tenant=t1"}
+    oidc = OIDC(
+        idp.issuer,
+        CLIENT_ID,
+        "idp-secret",
+        metadata_url=idp.origin + "/.well-known/openid-configuration?p=signin",
+    )
+    async with mcp_server(oidc, unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert "code" in callback.query
+        assert idp.token_queries == [{"tenant": "t1"}]
