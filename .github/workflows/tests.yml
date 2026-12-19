@@ -58,47 +58,14 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Check the base package without Monty
-        run: |
-          uv run --isolated --locked --no-dev python - <<'PY'
-          from aiohttp_tiny_mcp import Registry
-          Registry("test", "1")
-          try:
-              from aiohttp_tiny_mcp.monty import CodeMode
-          except ImportError as error:
-              assert "aiohttp-tiny-mcp[monty]" in str(error)
-          else:
-              raise AssertionError("The base package installed Monty.")
-          PY
-      - if: matrix.python == '3.10'
-        run: uv sync --all-groups --all-extras --no-extra monty
-      - name: Check that the wheel requires Monty for the extra
-        if: matrix.python == '3.10'
-        run: |
-          uv build --wheel
-          python - <<'PY'
-          from email import message_from_bytes
-          from pathlib import Path
-          from zipfile import ZipFile
-
-          with ZipFile(next(Path("dist").glob("*.whl"))) as wheel:
-              metadata = next(path for path in wheel.namelist() if path.endswith("/METADATA"))
-              requirements = message_from_bytes(wheel.read(metadata)).get_all("Requires-Dist")
-          monty = next(req for req in requirements if req.startswith("pydantic-monty"))
-          assert "extra" in monty and "python" not in monty, monty
-          PY
-      - if: matrix.python != '3.10'
-        run: uv sync --all-groups --all-extras
-      - if: matrix.python != '3.10'
-        run: uv run --no-sync python -c "from aiohttp_tiny_mcp.monty import CodeMode"
+      - run: uv sync --all-groups --all-extras
       - run: uv run playwright install --with-deps chromium
 
       - run: uv run ruff format --check .
       - run: uv run ruff check .
-      - if: matrix.python == '3.10'
-        run: uv run ty check --exclude '**/monty/**' src/ examples/
-      - if: matrix.python != '3.10'
-        run: uv run ty check --python-version ${{ matrix.python }} src/ examples/
+      - run: >-
+          uv run --isolated --python 3.13 --all-extras
+          ty check --python-version ${{ matrix.python }} src/ examples/
       - run: uv run pytest -v --cov
         env:
           POSTGRES_URL: postgresql://mcp:mcp@127.0.0.1:5432/mcp
