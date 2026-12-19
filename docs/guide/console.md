@@ -115,6 +115,11 @@ thing's schema -- types,
 defaults, ranges, enumerations and which fields are required -- and shows what
 came back: text, structured content, progress and log messages.
 
+Use [`Text`](tools.md#multiline-text-in-the-console) for a string argument
+that accepts multiple lines. The Console reads `"x-multiline": true` from the
+schema and shows a resizable text area. Press Enter to add a line. The Console
+keeps indentation and line breaks when you submit the form.
+
 Fields with `enum` or fixed `oneOf` choices use a select control. Each `oneOf`
 branch must define `const` or a single-value `enum`; its `title` labels the option.
 The selected value keeps its JSON type. Other `oneOf` schemas use the existing

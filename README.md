@@ -139,6 +139,10 @@ the five revisions, builds a form from each tool's schema, answers the
 questions a handler asks, and shows every message either way. Static files from
 this package need no build step or second process.
 
+Use [`Text`](https://mosquito.github.io/aiohttp-tiny-mcp/guide/tools.html#multiline-text-in-the-console)
+from `aiohttp_tiny_mcp` for tool arguments that accept multiple lines.
+The Console shows a text area and keeps indentation and line breaks.
+
 The console receives background MCP notifications by default. Its
 **Notifications** checkbox controls resource updates, list changes, and extension
 broadcasts shown in **Traffic**. See the

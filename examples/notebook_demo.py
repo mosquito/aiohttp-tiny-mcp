@@ -28,6 +28,7 @@ from aiohttp_tiny_mcp import (
     MemorySessionStore,
     NeedInput,
     Registry,
+    Text,
     elicit,
     run_stdio,
 )
@@ -195,7 +196,7 @@ class Nothing(BaseModel):
 
 class AddNote(BaseModel):
     title: str
-    body: str = ""
+    body: Text = ""
     tags: list[str] = Field(default_factory=list)
 
 
@@ -209,7 +210,7 @@ async def add_note(args: AddNote, store: NoteStore) -> str:
 
 class AddTodo(BaseModel):
     title: str
-    body: str = ""
+    body: Text = ""
     tags: list[str] = Field(default_factory=list)
 
 
@@ -271,7 +272,7 @@ async def search(args: Search, store: NoteStore) -> list[dict[str, Any]]:
 
 
 class ImportNotes(BaseModel):
-    text: str = Field(description="One entry per line: 'note: Title: body' or 'todo: Title: body'.")
+    text: Text = Field(description="Use one 'note: Title: body' or 'todo: Title: body' per line.")
 
 
 @registry.tool(streaming=True)

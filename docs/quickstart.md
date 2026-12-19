@@ -25,7 +25,7 @@ Save this as `server.py`:
 from aiohttp import web
 from pydantic import BaseModel, Field
 
-from aiohttp_tiny_mcp import Endpoint, Registry
+from aiohttp_tiny_mcp import Endpoint, Registry, Text
 
 registry = Registry(
     "notes",
@@ -37,7 +37,7 @@ NOTES: list[str] = []
 
 
 class Note(BaseModel):
-    text: str = Field(min_length=1, description="The note to save.")
+    text: Text = Field(min_length=1, description="The note to save.")
 
 
 class Count(BaseModel):
@@ -67,6 +67,7 @@ Here is what each declaration does:
 | --- | --- |
 | `Registry("notes", "0.1.0", ...)` | Identifies your server and collects its handlers; `0.1.0` is your application's version |
 | `Note` | Describes and validates arguments the client sends |
+| `Text` | Shows a text area in the Console so you can enter a note on several lines |
 | `Count` | Describes the structured result the client receives |
 | `@registry.tool` | Exposes `remember` as a discoverable, callable MCP tool |
 | `Endpoint(...).app("/mcp")` | Creates an aiohttp application with MCP routes at `/mcp` |

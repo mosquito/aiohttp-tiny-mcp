@@ -50,6 +50,7 @@ from aiohttp_tiny_mcp import (
     Registry,
     TaskHandle,
     TaskMaybe,
+    Text,
     elicit,
     namespace,
     run_stdio,
@@ -124,7 +125,7 @@ class Nothing(BaseModel):
 
 
 class Passage(BaseModel):
-    text: str
+    text: Text
 
 
 @registry.tool(icons=[Icons.FILE])
