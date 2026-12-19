@@ -782,6 +782,11 @@ server sets `nonce` itself. Set `metadata_url` when the server reaches the
 provider at another address than its public issuer, for example a container
 host name. The discovery document must still name the configured issuer.
 
+To limit the age of the login, set `extra_authorize_params={"max_age": "300"}`.
+Use a nonnegative number of seconds as a decimal string. Use `"0"` to request
+a new login. The provider checks the signed `auth_time` in the ID token with
+60 seconds of clock tolerance. Use the same settings on all workers.
+
 ### Provider setup
 
 Register a confidential client at the provider with these settings:

@@ -70,6 +70,7 @@ class OIDC(OAuthProvider):
     issuer: str
     userinfo: bool
     metadata_url: str
+    max_age: int | None
     discovery: Discovery | None
 
     def __init__(
@@ -88,8 +89,15 @@ class OIDC(OAuthProvider):
             raise ValueError("the OpenID Connect issuer must not contain a query")
         if "openid" not in scopes:
             raise ValueError("OpenID Connect scopes must contain openid")
-        if "nonce" in (extra_authorize_params or {}):
+        params = dict(extra_authorize_params or {})
+        if "nonce" in params:
             raise ValueError("the provider sets the nonce for each sign-in")
+        self.max_age = None
+        if "max_age" in params:
+            age = params["max_age"]
+            if not isinstance(age, str) or not age.isascii() or not age.isdecimal():
+                raise ValueError("max_age must be a nonnegative integer in seconds")
+            self.max_age = int(age)
         metadata_url = metadata_url or issuer.rstrip("/") + "/.well-known/openid-configuration"
         checked_url(metadata_url, query=True)
         # The issuer is a placeholder until discovery supplies the real endpoints.
@@ -101,7 +109,7 @@ class OIDC(OAuthProvider):
             scopes=tuple(scopes),
             profile=no_profile,
             client_secret=client_secret,
-            extra_authorize_params=dict(extra_authorize_params or {}),
+            extra_authorize_params=params,
         )
         self.issuer = issuer
         self.userinfo = userinfo
@@ -236,6 +244,15 @@ class OIDC(OAuthProvider):
             raise UpstreamAuthError("The ID token nonce does not match.")
         if not isinstance(claims["sub"], str) or not claims["sub"]:
             raise UpstreamAuthError("The ID token has no subject.")
+        if self.max_age is not None:
+            auth_time = claims.get("auth_time")
+            now = int(time.time())
+            if (
+                not isinstance(auth_time, (int, float))
+                or isinstance(auth_time, bool)
+                or not now - self.max_age - LEEWAY <= auth_time <= now + LEEWAY
+            ):
+                raise UpstreamAuthError("The ID token has no valid authentication time.")
         return claims
 
     async def verified_claims(

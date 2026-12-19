@@ -9,6 +9,7 @@ import time
 from collections import Counter
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import jwt
 import pytest
@@ -189,7 +190,7 @@ def parameters(server):
     }
 
 
-async def sign_in(server, client, idp):
+async def sign_in(server, client, idp, *, callback_provider=None):
     """Return the redirect to the MCP client and the redirect to the provider."""
     response = await client.get(
         "/oauth/authorize", params=parameters(server), allow_redirects=False
@@ -199,6 +200,8 @@ async def sign_in(server, client, idp):
     if target.query.get("error"):
         return target, target
     idp.codes["idp-code"] = target.query["nonce"]
+    if callback_provider is not None:
+        server.provider = callback_provider
     response = await client.get(
         "/oauth/callback",
         params={"state": target.query["state"], "code": "idp-code"},
@@ -414,6 +417,44 @@ async def test_invalid_id_tokens_are_refused(idp, unused_tcp_port, change):
         assert idp.fetches["token"] == 1
 
 
+@pytest.mark.parametrize(
+    "max_age, age, accepted",
+    [
+        ("60", 5, True),
+        ("60", 120, True),
+        ("60", 121, False),
+        ("60", -61, False),
+        ("0", 0, True),
+        ("0", 61, False),
+    ],
+)
+async def test_max_age_across_provider_instances(idp, unused_tcp_port, max_age, age, accepted):
+    now = int(time.time())
+    idp.claims = {"auth_time": now - age}
+    params = {"max_age": max_age}
+    first = provider(idp, extra_authorize_params=params)
+    second = provider(idp, extra_authorize_params=params)
+    async with mcp_server(first, unused_tcp_port) as (server, client):
+        with patch("aiohttp_tiny_mcp.oauth.oidc.time", wraps=time) as clock:
+            clock.time.return_value = now
+            callback, target = await sign_in(server, client, idp, callback_provider=second)
+        assert target.query["max_age"] == max_age
+        assert ("code" in callback.query) is accepted
+        if not accepted:
+            assert callback.query["error"] == "temporarily_unavailable"
+
+
+@pytest.mark.parametrize("auth_time", [None, "123", True, []])
+async def test_max_age_requires_signed_auth_time(idp, unused_tcp_port, auth_time):
+    idp.claims = {"auth_time": auth_time}
+    idp.userinfo["auth_time"] = int(time.time())
+    oidc = provider(idp, userinfo=True, extra_authorize_params={"max_age": "60"})
+    async with mcp_server(oidc, unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert callback.query["error"] == "temporarily_unavailable"
+        assert "code" not in callback.query
+
+
 async def test_single_audience_array_is_accepted(idp, unused_tcp_port):
     idp.claims = {"aud": [CLIENT_ID], "azp": CLIENT_ID}
     async with mcp_server(provider(idp), unused_tcp_port) as (server, client):
@@ -522,6 +563,9 @@ async def test_provider_unreachable_before_consent_redirects_with_an_error(unuse
     [
         {"scopes": ("profile",)},
         {"extra_authorize_params": {"nonce": "fixed"}},
+        {"extra_authorize_params": {"max_age": "-1"}},
+        {"extra_authorize_params": {"max_age": "1.5"}},
+        {"extra_authorize_params": {"max_age": ""}},
         {"metadata_url": "ftp://example.com/metadata"},
     ],
 )
