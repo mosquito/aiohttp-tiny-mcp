@@ -68,6 +68,7 @@ from .resource_tools import (
     prompts_as_resources,
     request_capabilities,
     resource_modes,
+    tool_modes,
 )
 from .specs import ToolSpec
 from .subscriptions import listen, subscribe, unsubscribe
@@ -249,6 +250,9 @@ class Dispatcher:
             case Operation.LIST_TOOLS:
                 return await self.list_tools(ex)
             case Operation.CALL_TOOL:
+                mode = "code" if ex.call.target == "code_mode" else "native"
+                if mode not in tool_modes(self.registry, ex.request):
+                    return Failure(FailureKind.UNKNOWN_TARGET, f"unknown tool: {ex.call.target}")
                 return await self.call_tool(ex)
             case Operation.LIST_RESOURCES:
                 return await self.list_resources(ex)
@@ -374,6 +378,11 @@ class Dispatcher:
         if "tool" in prompt_modes(self.registry, ex.request):
             specs.update(self.registry.prompt_tool_specs)
         specs.update(extension_tools(self.registry, ex))
+        modes = tool_modes(self.registry, ex.request)
+        if "native" not in modes:
+            specs = {"code_mode": specs["code_mode"]}
+        elif "code" not in modes:
+            specs.pop("code_mode", None)
         forms = task_forms(self.registry, ex)
         tools: list[ToolDef] = []
         for spec in specs.values():

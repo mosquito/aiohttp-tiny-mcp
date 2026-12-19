@@ -31,6 +31,21 @@ PROMPT_TOOL_NAMES = frozenset({"mcp_prompts_list", "mcp_prompts_get"})
 #: The scheme of a prompt that a client reads as a resource.
 PROMPT_SCHEME = "prompt:"
 NATIVE = frozenset({"native"})
+TOOL_MODES = frozenset({"native", "code"})
+
+
+def tool_modes(registry: Registry, request: RequestLike) -> frozenset[str]:
+    """Select the outer tool interface. The inner catalogue uses separate filters."""
+    if registry.code_mode is None:
+        return TOOL_MODES
+    if not isinstance(request, web.Request):
+        from .stdio import StdioRequest
+
+        return request.tool_modes if isinstance(request, StdioRequest) else TOOL_MODES
+    modes = frozenset(request.query.getall("tools", []))
+    if not modes <= TOOL_MODES:
+        raise web.HTTPBadRequest(text="tools must be native or code")
+    return modes or TOOL_MODES
 
 
 def resource_modes(registry: Registry, request: RequestLike) -> frozenset[str]:
@@ -87,6 +102,7 @@ def prompt_modes(registry: Registry, request: RequestLike) -> frozenset[str]:
 
 def check_options(registry: Registry, request: RequestLike) -> None:
     """Refuse a connection whose form options have an unknown value."""
+    tool_modes(registry, request)
     resource_modes(registry, request)
     prompt_modes(registry, request)
     extensions_option(request)
