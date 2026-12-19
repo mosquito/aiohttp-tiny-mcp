@@ -23,6 +23,17 @@ except ModuleNotFoundError as exc:
 TIMEOUT = "The program timed out. Changes may persist. Check the result before you retry."
 
 
+def check_keys(value: Any) -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError("JSON object keys must be strings.")
+            check_keys(item)
+    elif isinstance(value, (tuple, list)):
+        for item in value:
+            check_keys(item)
+
+
 def bounded_json(value: Any, limit: int, label: str) -> str:
     encoder = json.JSONEncoder(allow_nan=False, ensure_ascii=False, separators=(",", ":"))
     data = bytearray()
@@ -31,11 +42,13 @@ def bounded_json(value: Any, limit: int, label: str) -> str:
             data.extend(part.encode())
             if len(data) > limit:
                 break
-        else:
-            return data.decode()
     except (TypeError, ValueError, RecursionError, OverflowError):
         raise ValueError(f"{label} must be a JSON value.") from None
-    raise ValueError(f"{label} exceeds {limit} bytes.")
+    if len(data) > limit:
+        raise ValueError(f"{label} exceeds {limit} bytes.")
+    # Check keys only after the encoder has rejected cycles and bounded the work.
+    check_keys(value)
+    return data.decode()
 
 
 class Runtime:

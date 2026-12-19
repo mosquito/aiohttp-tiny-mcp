@@ -2,7 +2,8 @@ DEFAULT_GUIDE = """# Code Mode
 
 Pass a Python program as the `code` string of `code_mode`. Monty runs a subset
 of Python in a separate worker. Each call starts a fresh session. Use the
-last expression for the JSON result. The server discards `print` output.
+last expression for the JSON result. Use strings for all object keys.
+The server discards `print` output.
 
 ## Find available operations
 

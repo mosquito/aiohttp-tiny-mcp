@@ -28,6 +28,13 @@ async def test_program():
         assert "usage" not in before
 
 
+@pytest.mark.parametrize("code", ["{1: 'a', '1': 'b'}", "[{None: 1}]", "{'x': {2.5: 1}}"])
+async def test_json_keys_must_be_strings(run_code, code):
+    registry = Registry("test", "1", extensions=[CodeMode()])
+    error = await run_code(registry, code, error=True)
+    assert "JSON object keys must be strings" in error
+
+
 async def test_errors_and_recovery():
     mode = CodeMode(max_processes=1, timeout=0.5, max_code_bytes=64, max_output_bytes=12)
     registry = Registry("test", "1", extensions=[mode])
