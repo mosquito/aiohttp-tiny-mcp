@@ -709,14 +709,11 @@ from aiohttp_tiny_mcp.oauth import Identity, OAuthClient, OAuthServer
 from aiohttp_tiny_mcp.oauth.oidc import OIDC
 
 
-def account(identity: Identity) -> Principal | None:
-    name = identity.claims.get("preferred_username")
-    if not isinstance(name, str) or not name:
-        return None
+def account(identity: Identity) -> Principal:
     return Principal(
-        subject=name,
+        subject=f"{identity.provider}:{identity.sub}",
         scopes=frozenset({"reports:read"}),
-        claims={"email": identity.claims.get("email")},
+        claims={"preferred_username": identity.claims.get("preferred_username")},
     )
 
 
@@ -743,20 +740,22 @@ oauth.setup(app)
 Register `https://mcp.example.com/oauth/callback` as the redirect URI at the
 provider. The provider is created without network access. The first sign-in
 fetches `/.well-known/openid-configuration` below the issuer and keeps the
-document. If the provider is unavailable, the application still starts. The MCP
-client then receives `temporarily_unavailable`, and the next sign-in tries
-discovery again.
+document. Concurrent sign-ins on the same provider instance share the request.
+If discovery fails, each waiting client receives `temporarily_unavailable`.
+The next sign-in tries discovery again.
 
 The provider always verifies the ID token:
 
 - The signature must match a key from `jwks_uri`. Only the asymmetric algorithms
   in `id_token_signing_alg_values_supported` are accepted; without this field,
   only `RS256`. Unsigned tokens and HMAC algorithms are refused.
-- `iss` must equal the configured issuer, and `aud` must contain the client ID.
-  When `aud` has several values, or `azp` is present, `azp` must equal the client ID.
-- `exp` and `iat` are required and are checked with 60 seconds of leeway.
+- `iss` must equal the configured issuer. The client ID must be the only
+  audience in `aud`. The provider rejects tokens with additional audiences
+  even when `azp` matches. If present, `azp` must equal the client ID.
+- `exp` and `iat` are required. These values and the optional `nbf` must be
+  finite JSON numbers. The time checks allow 60 seconds of clock tolerance.
 - `nonce` must equal the value that the server sent for this sign-in.
-- `sub` must be a non-empty string.
+- `sub` must contain 1 to 255 ASCII characters.
 
 The provider keeps the key set for five minutes, so a key that the provider
 removes stops working within this time. When no cached key matches the token,
@@ -767,17 +766,27 @@ keeps its own copy of the discovery document and the key set. These are public
 provider data, so processes and hosts do not need to share them.
 
 `Identity.sub` is the ID token `sub`, and `Identity.provider` is the issuer.
+Use both values to identify an account. Use `preferred_username` for display.
+It can change or belong to more than one account. If your application used
+the name as a key, verify each account mapping before you migrate stored data.
+
 `Identity.claims` holds all verified ID token claims. With `userinfo=True`, the
 provider also calls `userinfo_endpoint` with the provider access token. The
 userinfo `sub` must equal the ID token `sub`. The claims of both responses are
-merged, and ID token claims take precedence. The userinfo response must be JSON;
-signed userinfo responses are not supported.
+merged, and ID token claims take precedence. A verification flag applies only
+to the email address or phone number in the same response. The userinfo
+response must be JSON. Signed userinfo responses are not supported.
 
 The default scopes are `openid profile email`. `openid` is required. Use
 `extra_authorize_params` for provider-specific parameters such as `prompt`; the
 server sets `nonce` itself. Set `metadata_url` when the server reaches the
 provider at another address than its public issuer, for example a container
 host name. The discovery document must still name the configured issuer.
+
+To limit the age of the login, set `extra_authorize_params={"max_age": "300"}`.
+Use a nonnegative number of seconds as a decimal string. Use `"0"` to request
+a new login. The provider checks the signed `auth_time` in the ID token with
+60 seconds of clock tolerance. Use the same settings on all workers.
 
 ### Provider setup
 
@@ -790,10 +799,14 @@ Register a confidential client at the provider with these settings:
 - Scopes that include `openid`, plus the scopes that supply the claims your
   `identity` hook reads.
 - An asymmetric ID token signing algorithm, for example `RS256` or `ES256`.
-- Client authentication with a client secret. The provider uses
-  `client_secret_basic` when `token_endpoint_auth_methods_supported` contains it
-  or is absent, and `client_secret_post` otherwise. Discovery fails when the
-  provider supports neither method.
+  Set `id_token_signed_response_alg` to accept only the registered algorithm.
+  The provider must support it. If you omit this setting, the client accepts
+  any supported asymmetric algorithm from discovery.
+- Client authentication with a client secret. Set `token_endpoint_auth_method`
+  to the registered method, `client_secret_basic` or `client_secret_post`.
+  Discovery fails if the provider does not support that method. If you omit
+  the setting, the client prefers Basic and uses POST if only POST is available.
+  An omitted list of methods in discovery indicates Basic support.
 
 Some providers put profile claims such as `preferred_username` or `email` only
 in the userinfo response, not in the ID token. For such a provider, set

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import secrets
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeGuard
 
 try:
     import jwt
@@ -53,6 +54,11 @@ class Discovery:
     attempted_at: float = field(default=float("-inf"))
 
 
+def numeric_date(value: object) -> TypeGuard[int | float]:
+    """A JWT date is a finite JSON number."""
+    return type(value) is int or (isinstance(value, float) and math.isfinite(value))
+
+
 async def no_profile(tokens: dict[str, Any], http: ClientSession) -> Identity:
     raise TypeError("OIDC verifies the identity in identify()")
 
@@ -70,6 +76,7 @@ class OIDC(OAuthProvider):
     issuer: str
     userinfo: bool
     metadata_url: str
+    max_age: int | None
     discovery: Discovery | None
 
     def __init__(
@@ -82,16 +89,36 @@ class OIDC(OAuthProvider):
         userinfo: bool = False,
         metadata_url: str = "",
         name: str = "OpenID Connect",
+        token_endpoint_auth_method: str | None = None,
+        id_token_signed_response_alg: str | None = None,
         extra_authorize_params: Mapping[str, str] | None = None,
     ) -> None:
         if checked_url(issuer).query_string:
             raise ValueError("the OpenID Connect issuer must not contain a query")
         if "openid" not in scopes:
             raise ValueError("OpenID Connect scopes must contain openid")
-        if "nonce" in (extra_authorize_params or {}):
+        params = dict(extra_authorize_params or {})
+        if "nonce" in params:
             raise ValueError("the provider sets the nonce for each sign-in")
+        self.max_age = None
+        if "max_age" in params:
+            age = params["max_age"]
+            if not isinstance(age, str) or not age.isascii() or not age.isdecimal():
+                raise ValueError("max_age must be a nonnegative integer in seconds")
+            self.max_age = int(age)
         metadata_url = metadata_url or issuer.rstrip("/") + "/.well-known/openid-configuration"
         checked_url(metadata_url, query=True)
+        if (
+            id_token_signed_response_alg is not None
+            and id_token_signed_response_alg not in ASYMMETRIC
+        ):
+            raise ValueError("the ID token requires a supported asymmetric signing algorithm")
+        self.id_token_signed_response_alg = id_token_signed_response_alg
+        self.auto_auth_method = token_endpoint_auth_method is None
+        if token_endpoint_auth_method is None:
+            token_endpoint_auth_method = "client_secret_post"
+        elif not client_secret:
+            raise ValueError("the selected authentication method requires a client secret")
         # The issuer is a placeholder until discovery supplies the real endpoints.
         super().__init__(
             name=name,
@@ -101,23 +128,38 @@ class OIDC(OAuthProvider):
             scopes=tuple(scopes),
             profile=no_profile,
             client_secret=client_secret,
-            extra_authorize_params=dict(extra_authorize_params or {}),
+            token_endpoint_auth_method=token_endpoint_auth_method,
+            extra_authorize_params=params,
         )
         self.issuer = issuer
         self.userinfo = userinfo
         self.metadata_url = metadata_url
         self.discovery = None
-        # Concurrent sign-ins wait here, so one request fetches the document or the JWKS.
+        self.pending_discovery: asyncio.Task[Discovery] | None = None
+        self.discovery_waiters = 0
         self.fetching = asyncio.Lock()
 
     async def discover(self, http: ClientSession) -> Discovery:
         """Fetch the discovery document once. A failure is not kept, so the next call retries."""
         if self.discovery is not None:
             return self.discovery
-        async with self.fetching:
-            if self.discovery is None:
-                self.discovery = await self.fetch_discovery(http)
+        if self.pending_discovery is None:
+            self.pending_discovery = asyncio.create_task(self.fetch_discovery(http))
+        task = self.pending_discovery
+        self.discovery_waiters += 1
+        try:
+            self.discovery = await asyncio.shield(task)
             return self.discovery
+        finally:
+            if self.pending_discovery is task:
+                self.discovery_waiters -= 1
+                if task.done():
+                    self.discovery_waiters = 0
+                    self.pending_discovery = None
+                elif not self.discovery_waiters:
+                    self.pending_discovery = None
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
 
     async def fetch_discovery(self, http: ClientSession) -> Discovery:
         data = await provider_json(
@@ -131,12 +173,14 @@ class OIDC(OAuthProvider):
             methods = data.get("token_endpoint_auth_methods_supported", ["client_secret_basic"])
             if not isinstance(supported, list) or not isinstance(methods, list):
                 raise TypeError("the discovery document lists must be JSON arrays")
-            method = next(
-                (name for name in ("client_secret_basic", "client_secret_post") if name in methods),
-                None,
+            choices = (
+                ("client_secret_basic", "client_secret_post")
+                if self.auto_auth_method
+                else (self.token_endpoint_auth_method,)
             )
+            method = next((name for name in choices if name in methods), None)
             if self.client_secret and method is None:
-                raise ValueError("the provider supports no client secret method")
+                raise ValueError("the provider has no compatible client authentication method")
             endpoints = OAuthProvider(
                 name=self.name,
                 authorize_url=data["authorization_endpoint"],
@@ -155,8 +199,10 @@ class OIDC(OAuthProvider):
         except (KeyError, TypeError, ValueError) as error:
             raise UpstreamAuthError("The discovery document is incomplete or invalid.") from error
         algorithms = frozenset(name for name in supported if isinstance(name, str)) & ASYMMETRIC
+        if self.id_token_signed_response_alg is not None:
+            algorithms = algorithms.intersection((self.id_token_signed_response_alg,))
         if not algorithms:
-            raise UpstreamAuthError("The provider supports no asymmetric ID token algorithm.")
+            raise UpstreamAuthError("The provider has no compatible ID token algorithm.")
         return Discovery(endpoints, algorithms, jwks_uri, userinfo)
 
     async def authorization_url(
@@ -184,6 +230,7 @@ class OIDC(OAuthProvider):
     ) -> Identity:
         discovery = await self.discover(http)
         claims = await self.verify_id_token(http, tokens.get("id_token"), nonce=nonce)
+        data = {}
         if self.userinfo:
             data = await provider_json(
                 http,
@@ -196,9 +243,12 @@ class OIDC(OAuthProvider):
             )
             if data.get("sub") != claims["sub"]:
                 raise UpstreamAuthError("The userinfo response belongs to another subject.")
-            # Signed ID token claims take precedence over userinfo claims.
-            claims = {**data, **claims}
-        return Identity(sub=claims["sub"], provider=self.issuer, claims=claims)
+        for contact in ("email", "phone_number"):
+            value = claims.get(contact, data.get(contact))
+            for source in (data, claims):
+                if not isinstance(value, str) or not value or source.get(contact) != value:
+                    source.pop(contact + "_verified", None)
+        return Identity(sub=claims["sub"], provider=self.issuer, claims={**data, **claims})
 
     async def verify_id_token(self, http: ClientSession, token: Any, *, nonce: str) -> dict:
         """Return the claims of a valid ID token. Raise UpstreamAuthError for all failures."""
@@ -217,6 +267,8 @@ class OIDC(OAuthProvider):
             http, discovery, token, kid if isinstance(kid, str) else None, algorithm
         )
         audience = claims["aud"]
+        if isinstance(audience, list) and any(value != self.client_id for value in audience):
+            raise UpstreamAuthError("The ID token has an untrusted audience.")
         several = isinstance(audience, list) and len(audience) > 1
         if (several or "azp" in claims) and claims.get("azp") != self.client_id:
             raise UpstreamAuthError("The ID token was issued to another client.")
@@ -228,8 +280,20 @@ class OIDC(OAuthProvider):
             or not secrets.compare_digest(received, nonce)
         ):
             raise UpstreamAuthError("The ID token nonce does not match.")
-        if not isinstance(claims["sub"], str) or not claims["sub"]:
-            raise UpstreamAuthError("The ID token has no subject.")
+        subject = claims["sub"]
+        if not isinstance(subject, str) or not subject.isascii() or not 1 <= len(subject) <= 255:
+            raise UpstreamAuthError("The ID token has no valid subject.")
+        for name in ("exp", "iat", "nbf"):
+            if name in claims and not numeric_date(claims[name]):
+                raise UpstreamAuthError("The ID token has an invalid time value.")
+        if self.max_age is not None:
+            auth_time = claims.get("auth_time")
+            now = int(time.time())
+            if (
+                not numeric_date(auth_time)
+                or not now - self.max_age - LEEWAY <= auth_time <= now + LEEWAY
+            ):
+                raise UpstreamAuthError("The ID token has no valid authentication time.")
         return claims
 
     async def verified_claims(
