@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 from pydantic import BaseModel
@@ -12,6 +13,37 @@ from aiohttp_tiny_mcp.monty import CodeMode  # noqa: E402
 
 class Empty(BaseModel):
     pass
+
+
+class Reading(BaseModel):
+    sensor: str
+
+
+async def test_guide_from_tool_and_resource():
+    registry = Registry("test", "1", extensions=[CodeMode(resources=set())])
+
+    @registry.tool
+    async def read(args: Reading):
+        return {"value": {"north": 12, "south": 18}[args.sensor]}
+
+    async with serving(registry) as url:
+        async with Client(url + "?tools=code") as client:
+            await client.initialize()
+            (tool,) = await client.list_tools()
+            assert tool.name == "code_mode"
+            assert "code-mode://guide" in tool.description
+            code = "import sandbox; sandbox.guide()"
+            assert code in tool.description
+            result = await client.call_tool(tool.name, {"code": code})
+            guide = (await client.read_resource("code-mode://guide")).contents[0].text
+            assert result.structured_content == guide
+
+            discover, combine = re.findall(r"```python\n(.*?)```", guide, re.DOTALL)
+            catalogue = await client.call_tool(tool.name, {"code": discover})
+            assert catalogue.structured_content["tools"] == ["read"]
+            assert catalogue.structured_content["resources"] == []
+            answer = await client.call_tool(tool.name, {"code": combine})
+            assert answer.structured_content == {"mean": 15}
 
 
 async def test_resource_visibility():

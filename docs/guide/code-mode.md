@@ -81,7 +81,9 @@ Monty implements a subset of Python. For example, check
 
 A client can also read `code-mode://guide`, `code-mode://modules`,
 `code-mode://tools`, `code-mode://resources` and `code-mode://prompts`.
-The guide is Markdown. The other resources contain JSON for the current caller.
+The guide is Markdown. If your client can only call tools, run
+`import sandbox; sandbox.guide()` in `code_mode` to get the same guide.
+The other resources contain JSON for the current caller.
 
 | Import | Example | Result |
 | --- | --- | --- |

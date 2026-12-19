@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
+from .guide import GUIDE
 from .runtime import bounded_json
 from .stdlib import STANDARD_MODULES
 
@@ -60,7 +61,7 @@ class Catalogue:
             "resources": "Read data with await resources.read(uri).",
             "prompts": "Get messages with await prompts.get(name, **kwargs).",
             "sandbox": (
-                "modules(), tools(), resources(), prompts(), "
+                "guide(), modules(), tools(), resources(), prompts(), "
                 "describe(name), search(query), budget(), await log(level, data), "
                 "await progress(progress, total=None, message=None)"
             ),
@@ -138,6 +139,7 @@ class Catalogue:
             return call
 
         functions = {
+            "guide": lambda: GUIDE,
             "modules": lambda: self.names("modules"),
             "tools": lambda: self.names("tools"),
             "resources": lambda: self.names("resources"),
