@@ -63,6 +63,10 @@ class CodeMode(Extension):
 
     Omit a filter to include all permitted entries. Use an empty set to exclude all.
     Resource filters contain registered URIs or URI templates.
+
+    The memory limit counts interpreter allocations. It does not bound process
+    memory or a host callback. One long operation can finish after the timer.
+    A timeout does not undo changes or stop a synchronous host function.
     """
 
     def __init__(
@@ -119,7 +123,9 @@ class CodeMode(Extension):
         return register
 
     def attach(self, registry: Registry) -> None:
-        registry.tool(self.code_mode, annotations=Hint.DESTRUCTIVE | ~Hint.READ_ONLY)
+        registry.tool(
+            self.code_mode, annotations=Hint.DESTRUCTIVE | ~Hint.READ_ONLY, streaming=True
+        )
         registry.code_mode = Runtime(self.limits.max_processes, self.limits.timeout)
 
     async def code_mode(self, args: Program, ex: Exchange) -> CallToolResult:
@@ -134,12 +140,19 @@ class CodeMode(Extension):
         limits = self.limits
         if len(args.code.encode()) > limits.max_code_bytes:
             return CallToolResult.failure(f"Code exceeds {limits.max_code_bytes} bytes.")
-        modules = Bindings(self, ex).modules()
+        bindings = Bindings(self, ex)
         try:
-            async with runtime.session(limits=limits.interpreter(), modules=modules) as session:
-                value = await session.feed_run(
-                    args.code, inputs={"ToolError": RuntimeError}, print_callback=lambda *_: None
-                )
+            async with runtime.session(
+                limits=limits.interpreter(), modules=bindings.modules()
+            ) as session:
+                try:
+                    value = await session.feed_run(
+                        args.code,
+                        inputs={"ToolError": RuntimeError},
+                        print_callback=lambda *_: None,
+                    )
+                finally:
+                    await bindings.aclose()
             text = bounded_json(value, limits.max_output_bytes, "Output")
             return CallToolResult(content=[TextContent(text=text)], structured_content=value)
         except TimeoutError:

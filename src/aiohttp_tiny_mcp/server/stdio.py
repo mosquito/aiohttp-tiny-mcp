@@ -19,6 +19,7 @@ from aiohttp_tiny_mcp.protocol.core import (
     DecodeFailure,
     Failure,
     FailureKind,
+    Operation,
     Preamble,
     Rejected,
 )
@@ -168,7 +169,13 @@ async def serve_stdio(
                 # Run it inline only where nothing can come back from the client. A
                 # handler that waits for an answer needs this loop to keep reading, and
                 # a client that offers its model can still be asked for a completion.
-                if not selected.can_ask and not ex.can_ask and not ex.can_push_request:
+                # The reader must also accept cancellation while a program waits.
+                program = (
+                    registry.code_mode is not None
+                    and item.operation is Operation.CALL_TOOL
+                    and item.target == "code_mode"
+                )
+                if not (selected.can_ask or ex.can_ask or ex.can_push_request or program):
                     attach(ex)
                     outcome = await dispatcher.run(ex)
                     if not item.is_notification:
