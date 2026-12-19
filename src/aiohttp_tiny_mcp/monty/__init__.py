@@ -140,13 +140,12 @@ class CodeMode(Extension):
         )
 
     async def code_mode(self, args: Program, ex: Exchange) -> CallToolResult:
-        """Combine MCP calls in Python. The last expression gives the JSON result.
+        """Combine MCP calls in Python. End with a JSON value.
 
         Read code-mode://guide or run `import sandbox; sandbox.guide()` for examples.
         Use sandbox.tools(), sandbox.modules(), sandbox.search(query),
-        sandbox.describe(name) and sandbox.budget() to plan calls.
-        Import tools, resources or prompts and await calls. Catch ToolError
-        for a failed operation. A timeout does not undo writes.
+        sandbox.describe(name) and sandbox.budget(). Import tools, resources or
+        prompts and await calls. A timeout does not undo writes.
         """
         runtime = ex.registry.code_mode
         assert runtime is not None
