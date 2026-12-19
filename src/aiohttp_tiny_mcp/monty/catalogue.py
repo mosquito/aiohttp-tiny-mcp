@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import keyword
+from collections.abc import Iterable, Mapping
+from enum import Enum
 from functools import cached_property
 from inspect import formatannotation
-from typing import TYPE_CHECKING, Any
+from types import MappingProxyType, NoneType, SimpleNamespace, UnionType
+from typing import TYPE_CHECKING, Any, Literal, Union, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel
 
@@ -16,19 +19,97 @@ if TYPE_CHECKING:
     from .bindings import Bindings
 
 
+JSON_TYPES: Mapping[str, str] = MappingProxyType(
+    {
+        "string": "str",
+        "integer": "int",
+        "number": "float",
+        "boolean": "bool",
+        "null": "None",
+        "array": "list",
+        "object": "dict",
+    }
+)
+
+
 def attribute(name: str) -> bool:
     return name.isidentifier() and not keyword.iskeyword(name) and not name.startswith("__")
 
 
+def literal(values: Iterable[Any]) -> str:
+    items = (value.value if isinstance(value, Enum) else value for value in values)
+    return f"Literal[{', '.join(map(repr, items))}]"
+
+
+def argument_type(hint: Any) -> str:
+    if hint is NoneType:
+        return "None"
+    if isinstance(hint, type) and issubclass(hint, Enum):
+        return literal(hint)
+    origin = get_origin(hint)
+    args = get_args(hint)
+    if origin in (Union, UnionType):
+        return " | ".join(argument_type(arg) for arg in args)
+    if origin is Literal:
+        return literal(args)
+    if origin and args:
+        return f"{formatannotation(origin)}[{', '.join(map(argument_type, args))}]"
+    return formatannotation(hint)
+
+
 def arguments(model: type[BaseModel]) -> list[str]:
+    # Pydantic has already resolved local names and generic parameters.
+    annotations = {name: field.annotation for name, field in model.model_fields.items()}
+    hints = get_type_hints(SimpleNamespace(__annotations__=annotations))
     result = []
     for name, field in model.model_fields.items():
         key = field.alias or name
         if not attribute(key):
             return ["**kwargs"]
         suffix = "" if field.is_required() else " = ..."
-        result.append(f"{key}: {formatannotation(field.annotation)}{suffix}")
+        result.append(f"{key}: {argument_type(hints[name])}{suffix}")
     return result
+
+
+def return_type(
+    node: dict[str, Any] | bool,
+    definitions: dict[str, Any],
+    levels: int,
+    seen: frozenset[str] = frozenset(),
+) -> str:
+    """Show the JSON values a program can use. Limit the number of object levels."""
+    if isinstance(node, bool):
+        return "Any" if node else "Never"
+    ref = node.get("$ref")
+    if ref:
+        if ref in seen:
+            return "..."
+        target = definitions.get(ref.removeprefix("#/$defs/"), {})
+        return return_type(target, definitions, levels, seen | {ref})
+    if "const" in node:
+        return f"Literal[{node['const']!r}]"
+    if "enum" in node:
+        return literal(node["enum"])
+    choices = node.get("anyOf") or node.get("oneOf")
+    if choices:
+        return " | ".join(return_type(item, definitions, levels, seen) for item in choices)
+    kind = node.get("type")
+    if isinstance(kind, list):
+        return " | ".join(JSON_TYPES.get(item, "Any") for item in kind)
+    if kind == "array":
+        return f"list[{return_type(node.get('items', {}), definitions, levels, seen)}]"
+    if kind == "object":
+        properties = node.get("properties")
+        if levels and properties:
+            fields = (
+                f"{key}: {return_type(value, definitions, levels - 1, seen)}"
+                for key, value in properties.items()
+            )
+            return "{" + ", ".join(fields) + "}"
+        values = node.get("additionalProperties")
+        if isinstance(values, dict):
+            return f"dict[str, {return_type(values, definitions, levels, seen)}]"
+    return JSON_TYPES.get(kind, "Any")
 
 
 class Catalogue:
@@ -80,6 +161,9 @@ class Catalogue:
                 call = "tools.call"
                 args.insert(0, repr(name))
             add("tools", name, f"await {call}({', '.join(args)})", tool.description)
+            output = tool.output_schema
+            if output is not None:
+                groups["tools"][name]["returns"] = return_type(output, output.get("$defs", {}), 2)
         for spec in (*registry.resources_fixed.values(), *registry.resources_templated):
             address = bindings.resource_address(spec)
             if address is not None:

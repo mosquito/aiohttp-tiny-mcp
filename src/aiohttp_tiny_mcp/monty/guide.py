@@ -17,7 +17,8 @@ import sandbox
 
 Use `sandbox.search("sensor")` to find entries. For signatures and descriptions,
 call `sandbox.describe("tools.read")` with a qualified name, resource URI
-or module name. Missing entries return `None`. Only part of the Python
+or module name. If a tool declares an output schema, `returns` shows its result
+fields. Missing entries return `None`. Only part of the Python
 standard library is available.
 
 MCP clients can also read the JSON catalogues at `code-mode://tools`,

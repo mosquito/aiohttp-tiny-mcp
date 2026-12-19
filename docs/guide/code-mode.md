@@ -77,6 +77,10 @@ Import `sandbox` in the program. Call `sandbox.modules()`, `sandbox.tools()`,
 `sandbox.resources()` or `sandbox.prompts()` to list names. Use
 `sandbox.search("temperature")` to find entries. Use
 `sandbox.describe("tools.read")` for a signature and description.
+Enum arguments show the accepted values as `Literal` choices. If a tool
+declares an output schema, its entry also includes `returns`. This field
+shows the result fields and one level of nested objects. The
+`code-mode://tools` resource contains the same entries.
 Monty implements a subset of Python. For example, check
 `sandbox.describe("statistics")` before you select a function.
 
