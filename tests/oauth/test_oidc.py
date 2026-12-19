@@ -10,6 +10,7 @@ from collections import Counter
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import unquote_plus
 
 import jwt
 import pytest
@@ -701,7 +702,14 @@ async def test_public_client_can_discover_without_a_secret(idp):
         assert not found.endpoints.client_secret
 
 
-async def test_basic_client_authentication_encodes_credentials():
+@pytest.mark.parametrize(
+    "client_id, secret, encoded",
+    [
+        ("id:1", "s p/+", b"id%3A1:s+p%2F%2B"),
+        ("a +/:%é", "b +/:%é", b"a+%2B%2F%3A%25%C3%A9:b+%2B%2F%3A%25%C3%A9"),
+    ],
+)
+async def test_basic_client_authentication_encodes_credentials(client_id, secret, encoded):
     seen = []
 
     async def token(request):
@@ -715,15 +723,17 @@ async def test_basic_client_authentication_encodes_credentials():
             name="Example",
             authorize_url=str(server.make_url("/authorize")),
             token_url=str(server.make_url("/token")),
-            client_id="id:1",
-            client_secret="s p/+",
+            client_id=client_id,
+            client_secret=secret,
             scopes=(),
             profile=no_profile,
             token_endpoint_auth_method="client_secret_basic",
         )
         await oauth.exchange(http, code="c", redirect_uri="https://mcp.example/cb", verifier="v")
     header, body = seen[0]
-    assert header == "Basic " + base64.b64encode(b"id%3A1:s%20p%2F%2B").decode()
+    assert header == "Basic " + base64.b64encode(encoded).decode()
+    pair = base64.b64decode(header.removeprefix("Basic ")).decode()
+    assert [unquote_plus(value) for value in pair.split(":")] == [client_id, secret]
     assert "client_secret" not in body
 
 

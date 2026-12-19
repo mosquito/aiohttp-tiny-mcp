@@ -9,7 +9,7 @@ from base64 import b64encode
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote_plus
 
 from aiohttp import ClientError, ClientSession
 from yarl import URL
@@ -126,7 +126,7 @@ class OAuthProvider:
         headers = {"Accept": "application/json"}
         if self.client_secret and self.token_endpoint_auth_method == "client_secret_basic":
             # RFC 6749 section 2.3.1 encodes both values before Basic encoding.
-            pair = quote(self.client_id, safe="") + ":" + quote(self.client_secret, safe="")
+            pair = quote_plus(self.client_id) + ":" + quote_plus(self.client_secret)
             headers["Authorization"] = "Basic " + b64encode(pair.encode()).decode()
         elif self.client_secret:
             form["client_secret"] = self.client_secret
