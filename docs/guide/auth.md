@@ -799,6 +799,9 @@ Register a confidential client at the provider with these settings:
 - Scopes that include `openid`, plus the scopes that supply the claims your
   `identity` hook reads.
 - An asymmetric ID token signing algorithm, for example `RS256` or `ES256`.
+  Set `id_token_signed_response_alg` to accept only the registered algorithm.
+  The provider must support it. If you omit this setting, the client accepts
+  any supported asymmetric algorithm from discovery.
 - Client authentication with a client secret. Set `token_endpoint_auth_method`
   to the registered method, `client_secret_basic` or `client_secret_post`.
   Discovery fails if the provider does not support that method. If you omit

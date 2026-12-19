@@ -90,6 +90,7 @@ class OIDC(OAuthProvider):
         metadata_url: str = "",
         name: str = "OpenID Connect",
         token_endpoint_auth_method: str | None = None,
+        id_token_signed_response_alg: str | None = None,
         extra_authorize_params: Mapping[str, str] | None = None,
     ) -> None:
         if checked_url(issuer).query_string:
@@ -107,6 +108,12 @@ class OIDC(OAuthProvider):
             self.max_age = int(age)
         metadata_url = metadata_url or issuer.rstrip("/") + "/.well-known/openid-configuration"
         checked_url(metadata_url, query=True)
+        if (
+            id_token_signed_response_alg is not None
+            and id_token_signed_response_alg not in ASYMMETRIC
+        ):
+            raise ValueError("the ID token requires a supported asymmetric signing algorithm")
+        self.id_token_signed_response_alg = id_token_signed_response_alg
         self.auto_auth_method = token_endpoint_auth_method is None
         if token_endpoint_auth_method is None:
             token_endpoint_auth_method = "client_secret_post"
@@ -192,8 +199,10 @@ class OIDC(OAuthProvider):
         except (KeyError, TypeError, ValueError) as error:
             raise UpstreamAuthError("The discovery document is incomplete or invalid.") from error
         algorithms = frozenset(name for name in supported if isinstance(name, str)) & ASYMMETRIC
+        if self.id_token_signed_response_alg is not None:
+            algorithms = algorithms.intersection((self.id_token_signed_response_alg,))
         if not algorithms:
-            raise UpstreamAuthError("The provider supports no asymmetric ID token algorithm.")
+            raise UpstreamAuthError("The provider has no compatible ID token algorithm.")
         return Discovery(endpoints, algorithms, jwks_uri, userinfo)
 
     async def authorization_url(

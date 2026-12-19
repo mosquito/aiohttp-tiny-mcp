@@ -48,7 +48,7 @@ async def idp():
         claims={},
         raw_token=None,
         id_token=True,
-        discovery={},
+        discovery={"id_token_signing_alg_values_supported": ["RS256"]},
         discovery_started=asyncio.Event(),
         discovery_gate=None,
         userinfo={"sub": "user-1", "preferred_username": "alice-info", "groups": ["dev"]},
@@ -73,7 +73,6 @@ async def idp():
                 "jwks_uri": state.origin + "/jwks",
                 "userinfo_endpoint": state.origin + "/userinfo",
                 "response_types_supported": ["code"],
-                "id_token_signing_alg_values_supported": ["RS256"],
                 **state.discovery,
             }
         )
@@ -652,6 +651,28 @@ async def test_registered_client_method_controls_the_request(idp, unused_tcp_por
         assert idp.client_auth == [method]
 
 
+@pytest.mark.parametrize("registered, accepted", [(None, True), ("RS512", True), ("RS256", False)])
+async def test_registered_signing_algorithm(idp, unused_tcp_port, registered, accepted):
+    idp.discovery = {"id_token_signing_alg_values_supported": ["RS256", "RS512"]}
+    idp.algorithm = "RS512"
+    oidc = provider(idp, id_token_signed_response_alg=registered)
+    async with mcp_server(oidc, unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert idp.fetches["token"] == 1
+        assert ("code" in callback.query) is accepted
+        if not accepted:
+            assert callback.query["error"] == "temporarily_unavailable"
+
+
+async def test_missing_algorithm_list_allows_only_rs256(idp, unused_tcp_port):
+    idp.discovery = {}
+    oidc = provider(idp, id_token_signed_response_alg="RS512")
+    async with mcp_server(oidc, unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert callback.query["error"] == "temporarily_unavailable"
+        assert not idp.token_queries
+
+
 async def test_registered_post_requires_provider_support(idp, unused_tcp_port):
     oidc = provider(idp, token_endpoint_auth_method="client_secret_post")
     async with mcp_server(oidc, unused_tcp_port) as (server, client):
@@ -665,6 +686,12 @@ def test_invalid_registered_client_method(idp):
         provider(idp, token_endpoint_auth_method="unknown")
     with pytest.raises(ValueError):
         OIDC(idp.issuer, CLIENT_ID, token_endpoint_auth_method="client_secret_basic")
+
+
+@pytest.mark.parametrize("algorithm", ["none", "HS256", "unknown"])
+def test_invalid_registered_algorithm(idp, algorithm):
+    with pytest.raises(ValueError):
+        provider(idp, id_token_signed_response_alg=algorithm)
 
 
 async def test_public_client_can_discover_without_a_secret(idp):
