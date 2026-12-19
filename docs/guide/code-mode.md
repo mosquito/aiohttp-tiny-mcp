@@ -119,7 +119,7 @@ Accept `text/event-stream` for HTTP program calls. Use `Endpoint.setup` or
 `Endpoint.app` for automatic shutdown. If you install routes manually, call
 `await registry.aclose()` when the server stops.
 
-## Limits and effects
+## Limits
 
 Call `sandbox.budget()` to inspect configured limits. Set these options on `CodeMode`.
 
@@ -142,9 +142,27 @@ finish after the timer. Process memory can exceed the interpreter allocation
 limit. Host functions run outside that limit. A synchronous function can
 continue in a thread after cancellation.
 
-The program cannot directly access host files, processes, environment variables
-or the network. A permitted tool or application function can change data.
-The tool always has the destructive hint on revisions that support annotations.
+## Security
+
+Code Mode gives a program no new permissions. Each operation uses the original
+caller, authorization checks and middleware.
+
+The program runs in a separate interpreter process. It cannot directly access
+host files, processes, environment variables or the network.
+
+The sandbox limits the code. It does not limit the effects of permitted
+operations.
+
+- A permitted tool or application function can change data. Use the filters to
+  expose only the operations that a program needs.
+- A host that asks for approval shows one `code_mode` call. That call can run
+  up to `max_calls` operations. The tool always has the destructive hint on
+  revisions that support annotations.
+- Application functions are trusted host code. They run outside the
+  interpreter limits.
+- The server does not restart the program or undo its work. Completed writes
+  persist after errors or timeouts. Check the result before you retry.
+- Process memory can exceed `memory_limit`. Limit the server process with the
+  operating system or a container when callers are not trusted.
+
 If an operation needs user input, call it directly outside the program.
-The server does not restart the program. Completed writes persist after errors
-or timeouts. Check the result before you retry.

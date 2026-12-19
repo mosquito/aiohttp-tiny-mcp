@@ -11,6 +11,9 @@ address for each client. A tool is for a client that cannot call the methods.
 See [Extensions for each client](extension-compatibility.md) for the rule that
 selects the tools, and for the `extensions` option of a connection.
 
+[Code Mode](code-mode.md) is a bundled extension. It runs one sandboxed Python
+program that calls the registered tools.
+
 ## Declare an extension
 
 Handlers receive validated Pydantic arguments and can request dependencies,

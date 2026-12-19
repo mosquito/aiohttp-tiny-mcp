@@ -35,11 +35,15 @@
 
 .. autoclass:: aiohttp_tiny_mcp.server.task_records.TaskRecords
    :members: set_result, set_error, set_status, set_cancelled, find
+
+.. autoclass:: aiohttp_tiny_mcp.monty.CodeMode
+   :members: function
 ```
 
 See [Extensions and skills](../guide/extensions.md) for registration, resources
 and tools, and [Tasks](../guide/tasks.md) for tools that return a task. Loading
-directories requires `aiohttp-tiny-mcp[skills]`.
+directories requires `aiohttp-tiny-mcp[skills]`. See [Code Mode](../guide/code-mode.md)
+for `CodeMode`, which requires `aiohttp-tiny-mcp[monty]` on Python 3.11 or later.
 
 ## Serving it
 

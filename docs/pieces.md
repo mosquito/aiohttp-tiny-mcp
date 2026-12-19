@@ -60,12 +60,14 @@ grouped by responsibility:
 | `auth` | Authentication policies and optional JWT verification |
 | `oauth` | OAuth providers, authorization server, and tokens |
 | `extensions` | Extension declarations and Skills |
+| `monty` | Code Mode: sandboxed Python programs that call tools |
 | `transport` | Shared HTTP routing and SSE framing |
 | `console` | Browser console and its assets |
 
 `aiohttp_tiny_mcp.testing` provides test clients. Optional backends use explicit
 imports, such as `aiohttp_tiny_mcp.storage.postgres` and
-`aiohttp_tiny_mcp.auth.jwt`.
+`aiohttp_tiny_mcp.auth.jwt`. [Code Mode](guide/code-mode.md) needs the `monty`
+extra and the explicit import `aiohttp_tiny_mcp.monty`.
 
 ## Why Store and Hub exist
 
