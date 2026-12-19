@@ -1,13 +1,11 @@
 DEFAULT_GUIDE = """# Code Mode
 
-Pass a Python program as the `code` string of `code_mode`. Monty runs a subset
-of Python in a separate worker. Each call starts a fresh session. Use the
-last expression for the JSON result. Use strings for all object keys.
-The server discards `print` output.
+Pass Python source in `code`. Each call starts a fresh sandbox. The last
+expression gives the JSON result. Use string keys. The sandbox ignores `print`.
 
 ## Find available operations
 
-Run this program first. It does not call application tools.
+Inspect only the groups you need.
 
 ```python
 import sandbox
@@ -17,20 +15,17 @@ import sandbox
  "limits": sandbox.budget()}
 ```
 
-Use `sandbox.search("sensor")` to find related entries. Use
-`sandbox.describe("tools.read")` for the signature and description.
-Use a qualified name such as `prompts.summary`, a resource URI or a module
-name such as `statistics`. A missing entry returns `None`. Check the listed
-functions before you import a module. Monty supports only part of the
-standard library.
+Use `sandbox.search("sensor")` to find entries. For signatures and descriptions,
+call `sandbox.describe("tools.read")` with a qualified name, resource URI
+or module name. Missing entries return `None`. Only part of the Python
+standard library is available.
 
 MCP clients can also read the JSON catalogues at `code-mode://tools`,
 `code-mode://resources`, `code-mode://prompts` and `code-mode://modules`.
 
 ## Combine operations
 
-If `read(sensor=...)` returns an object with a numeric `value`, this program
-computes the mean of two readings. Adapt the names to your catalogue.
+Adapt this example to the names and result fields in your catalogue.
 
 ```python
 import asyncio
@@ -41,9 +36,8 @@ rows = await asyncio.gather(tools.read(sensor="north"), tools.read(sensor="south
 {"mean": statistics.mean([row["value"] for row in rows])}
 ```
 
-Use `await` at the top level. Run independent reads with `asyncio.gather`.
-For dependent calls, await the first result and pass it to the next call.
-Use positional arguments for `asyncio.gather`. It has no `return_exceptions` option.
+Use `await` at the top level. Group independent reads with `asyncio.gather`
+(positional arguments only). Await a result before you pass it to another call.
 
 - Pass tool arguments by name. Use `await tools.call("find-item", key="a")`
   for exact names. A tool returns structured data if available, a string
@@ -64,6 +58,8 @@ processes or the network. Operations use your permissions. You cannot call
 
 `sandbox.budget()` gives configured limits. Each call to `sandbox`, `tools`,
 `resources`, `prompts` or an application function counts toward `max_calls`.
+Read data once and loop over its fields locally to save calls. Host calls
+and events such as future resolutions count toward `max_suspensions`.
 Check `concurrency` and the byte limits. Return only the data you need.
 Positive sleep durations are disabled.
 The timeout includes queue time and host calls. The memory limit covers

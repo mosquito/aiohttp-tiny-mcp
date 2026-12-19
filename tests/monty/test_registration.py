@@ -38,6 +38,18 @@ def test_conflicts():
         second.tool(echo, name="code_mode")
 
 
+def test_suspension_limits():
+    limits = CodeMode().limits
+    assert limits.max_processes == 32
+    assert limits.timeout == limits.interpreter()["max_feed_duration_secs"] == 30
+    assert limits.budget()["max_suspensions"] == 1024
+
+    custom = CodeMode(max_calls=10_000, max_suspensions=4096).limits
+    assert custom.interpreter()["max_suspensions"] == custom.budget()["max_suspensions"] == 4096
+    with pytest.raises(ValueError):
+        CodeMode(max_suspensions=0)
+
+
 def test_independent_filters_and_limits():
     addresses = {"data://item/{name}"}
     mode = CodeMode(tools=set(), resources=addresses, max_calls=5)

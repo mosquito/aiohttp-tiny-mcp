@@ -136,27 +136,35 @@ Call `sandbox.budget()` to inspect configured limits. Set these options on `Code
 
 | Option | Default | Scope |
 | --- | ---: | --- |
-| `max_processes` | 2 | Workers per registry and event loop in each server process |
+| `max_processes` | 32 | Workers per registry and event loop in each server process |
 | `max_calls` | 32 | MCP operations, application functions and all `sandbox` calls per program |
+| `max_suspensions` | Automatic | Host calls, future resolutions and other Monty events per program |
 | `concurrency` | 8 | Concurrent calls in a program |
-| `timeout` | 10 s | Wall time, including the wait for a worker and host calls |
+| `timeout` | 30 s | Wall time, including the wait for a worker and host calls |
 | `memory_limit` | 32 MiB | Interpreter allocations |
 | `max_code_bytes` | 64 KiB | UTF-8 source |
 | `max_argument_bytes` | 256 KiB | JSON arguments per call |
 | `max_result_bytes` | 256 KiB | JSON result per call |
 | `max_output_bytes` | 256 KiB | Final JSON value |
 
+By default, `max_suspensions` is `max(1024, 3 * max_calls)`. For example,
+`CodeMode(max_calls=10_000)` allows 30,000 suspensions. Set a positive
+`max_suspensions` to override this value. A low limit can stop a program
+before it reaches `max_calls`. Use `sandbox.budget()` to see the effective limits.
+
+Loops over local data use time but do not count toward `max_calls`. Read
+records in batches and process their fields in the program when possible.
+
 Each authenticated identity can use up to `max(1, max_processes - 1)` workers
-at a time. With the default pool, a second caller can use the other worker.
+at a time. With the default pool, a second caller can use the remaining worker.
 Anonymous requests share the pool without an identity limit. With one worker,
 all callers wait for the current program to finish.
 
-Each program gets a fresh session. The interpreter time limit is the smaller
-of 2 seconds and `timeout`. Positive sleep durations are disabled. The limits
-on recursion depth and suspensions are 128 and 1024. A single operation can
-finish after the timer. Process memory can exceed the interpreter allocation
-limit. Host functions run outside that limit. A synchronous function can
-continue in a thread after cancellation.
+Each program gets a fresh session. The interpreter uses the same time limit
+as the program. Positive sleep durations are disabled. The recursion depth
+limit is 128. A single operation can finish after the timer. Process memory
+can exceed the interpreter allocation limit. Host functions run outside that
+limit. A synchronous function can continue in a thread after cancellation.
 
 ## Security
 
