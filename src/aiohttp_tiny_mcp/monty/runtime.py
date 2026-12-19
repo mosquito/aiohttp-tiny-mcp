@@ -80,7 +80,9 @@ class Runtime:
         )
         async with asyncio.timeout(self.timeout), gate:
             pool = await self.pool()
-            async with pool.checkout(limits=limits, external_modules=modules) as session:
+            async with pool.checkout(
+                limits=limits, external_modules=modules, os_policy={"sleep": "call_host"}
+            ) as session:
                 yield session
 
     async def aclose(self) -> None:

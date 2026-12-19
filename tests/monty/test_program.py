@@ -40,7 +40,8 @@ async def test_errors_and_recovery():
             ("'é'*7", "12 bytes"),
             ("#" + "é" * 32, "64 bytes"),
             ("import sandbox\nsandbox.usage()", "AttributeError"),
-            ("import time\ntime.sleep(1)", "Changes may persist"),
+            ("import time\ntime.sleep(1)", "Positive sleep durations are disabled"),
+            ("import asyncio\nawait asyncio.sleep(1)", "Positive sleep durations are disabled"),
             ("while True: pass", "before you retry"),
         ):
             result = await client.call_tool("code_mode", {"code": source})

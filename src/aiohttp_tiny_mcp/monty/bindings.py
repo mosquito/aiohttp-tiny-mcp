@@ -171,6 +171,10 @@ class Bindings:
         await self.run([level, data], lambda: self.ops.parent.log(level, data))
 
     def handle_os(self, *, name: str, args: tuple[Any, ...], **kwargs: Any) -> Any:
+        if name in ("time.sleep", "asyncio.sleep"):
+            if args[0] > 0:
+                raise ValueError("Positive sleep durations are disabled.")
+            return None
         if name != "Path.read_text" or str(args[0]) != "/tools.py":
             return monty.NOT_HANDLED
         # Monty starts external calls immediately. A sandbox coroutine waits for await.
