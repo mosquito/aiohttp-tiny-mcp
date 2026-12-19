@@ -68,6 +68,24 @@ async def test_queue_and_cancellation():
         await registry.aclose()
 
 
+async def test_another_principal_can_use_the_pool():
+    registry = server(max_processes=2, timeout=2)
+    runtime = registry.code_mode
+
+    async def checkout(identity):
+        async with runtime.session(identity=identity) as session:
+            return session.worker_pid
+
+    async with connect(registry):
+        async with runtime.session(identity="alice") as first:
+            queued = asyncio.create_task(checkout("alice"))
+            await asyncio.sleep(0)
+            assert await checkout("bob") != first.worker_pid
+            assert not queued.done()
+        assert await queued
+        assert not runtime.slots
+
+
 def test_separate_loops():
     registry = server(max_processes=1)
 

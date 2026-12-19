@@ -152,7 +152,9 @@ class CodeMode(Extension):
         bindings = Bindings(self, ex)
         try:
             async with runtime.session(
-                limits=limits.interpreter(), modules=bindings.modules()
+                limits=limits.interpreter(),
+                modules=bindings.modules(),
+                identity=ex.principal.identity if ex.principal is not None else None,
             ) as session:
                 try:
                     value = await session.feed_run(

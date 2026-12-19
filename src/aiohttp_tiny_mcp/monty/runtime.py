@@ -6,8 +6,9 @@ import asyncio
 import json
 import sys
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from typing import Any
+from weakref import WeakValueDictionary
 
 try:
     import pydantic_monty as monty
@@ -44,6 +45,7 @@ class Runtime:
         self.timeout = timeout
         self._pools: dict[asyncio.AbstractEventLoop, monty.AsyncMonty] = {}
         self._locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+        self.slots = WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str], asyncio.Semaphore]()
 
     async def pool(self) -> monty.AsyncMonty:
         loop = asyncio.get_running_loop()
@@ -63,10 +65,20 @@ class Runtime:
         *,
         limits: monty.ResourceLimits | None = None,
         modules: dict[str, monty.ExternalModule] | None = None,
+        identity: str | None = None,
     ) -> AsyncGenerator[monty.AsyncMontySession, None]:
         if sys.version_info < (3, 11):
             raise RuntimeError("Code Mode requires Python 3.11 or later.")
-        async with asyncio.timeout(self.timeout):
+        # Leave one worker for another principal when the pool has capacity.
+        gate = (
+            self.slots.setdefault(
+                (asyncio.get_running_loop(), identity),
+                asyncio.Semaphore(max(1, self.max_processes - 1)),
+            )
+            if identity is not None
+            else nullcontext()
+        )
+        async with asyncio.timeout(self.timeout), gate:
             pool = await self.pool()
             async with pool.checkout(limits=limits, external_modules=modules) as session:
                 yield session

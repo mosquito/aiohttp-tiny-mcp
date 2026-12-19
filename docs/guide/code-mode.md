@@ -146,6 +146,11 @@ Call `sandbox.budget()` to inspect configured limits. Set these options on `Code
 | `max_result_bytes` | 256 KiB | JSON result per call |
 | `max_output_bytes` | 256 KiB | Final JSON value |
 
+Each authenticated identity can use up to `max(1, max_processes - 1)` workers
+at a time. With the default pool, a second caller can use the other worker.
+Anonymous requests share the pool without an identity limit. With one worker,
+all callers wait for the current program to finish.
+
 Each program gets a fresh session. The interpreter time limit is the smaller
 of 2 seconds and `timeout`. Positive sleep durations are disabled. The limits
 on recursion depth and suspensions are 128 and 1024. A single operation can
