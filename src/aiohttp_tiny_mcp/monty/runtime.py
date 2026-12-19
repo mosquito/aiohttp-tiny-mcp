@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from typing import Any
 
 try:
     import pydantic_monty as monty
@@ -13,6 +15,24 @@ except ModuleNotFoundError as exc:
     if exc.name != "pydantic_monty":
         raise
     raise ImportError("Install aiohttp-tiny-mcp[monty] on Python 3.11 or later.") from exc
+
+
+TIMEOUT = "The program timed out. Changes may persist. Check the result before you retry."
+
+
+def bounded_json(value: Any, limit: int, label: str) -> str:
+    encoder = json.JSONEncoder(allow_nan=False, ensure_ascii=False, separators=(",", ":"))
+    data = bytearray()
+    try:
+        for part in encoder.iterencode(value):
+            data.extend(part.encode())
+            if len(data) > limit:
+                break
+        else:
+            return data.decode()
+    except (TypeError, ValueError, RecursionError, OverflowError):
+        raise ValueError(f"{label} must be a JSON value.") from None
+    raise ValueError(f"{label} exceeds {limit} bytes.")
 
 
 class Runtime:

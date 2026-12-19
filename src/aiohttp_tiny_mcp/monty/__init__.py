@@ -6,9 +6,9 @@ from collections.abc import Set
 
 from pydantic import BaseModel, ConfigDict, PositiveFloat, PositiveInt
 
-from aiohttp_tiny_mcp import CallToolResult, Exchange, Extension, Hint, Registry
+from aiohttp_tiny_mcp import CallToolResult, Exchange, Extension, Hint, Registry, TextContent
 
-from .runtime import Runtime
+from .runtime import TIMEOUT, Runtime, bounded_json, monty
 
 __all__ = ["CodeMode"]
 
@@ -24,6 +24,21 @@ class Limits(BaseModel):
     max_argument_bytes: PositiveInt
     max_result_bytes: PositiveInt
     max_output_bytes: PositiveInt
+
+    def interpreter(self) -> monty.ResourceLimits:
+        return {
+            "max_feed_duration_secs": min(2.0, self.timeout),
+            "max_total_sleep_secs": 0.0,
+            "max_memory": self.memory_limit,
+            "max_recursion_depth": 128,
+            "max_suspensions": 1024,
+        }
+
+    def budget(self) -> dict[str, int | float]:
+        limits = self.model_dump()
+        limits.update(self.interpreter())
+        del limits["max_memory"]
+        return limits
 
 
 class Program(BaseModel):
@@ -82,5 +97,25 @@ class CodeMode(Extension):
         registry.code_mode = Runtime(self.limits.max_processes, self.limits.timeout)
 
     async def code_mode(self, args: Program, ex: Exchange) -> CallToolResult:
-        """Run Python and return the final expression as JSON."""
-        return CallToolResult.failure("The Python runtime is unavailable.")
+        """Return the last Python expression as JSON. Use import sandbox for sandbox.budget()."""
+        runtime = ex.registry.code_mode
+        assert runtime is not None
+        limits = self.limits
+        if len(args.code.encode()) > limits.max_code_bytes:
+            return CallToolResult.failure(f"Code exceeds {limits.max_code_bytes} bytes.")
+        modules = {"sandbox": monty.ExternalModule({"budget": limits.budget})}
+        try:
+            async with runtime.session(limits=limits.interpreter(), modules=modules) as session:
+                value = await session.feed_run(args.code, print_callback=lambda *_: None)
+            text = bounded_json(value, limits.max_output_bytes, "Output")
+            return CallToolResult(content=[TextContent(text=text)], structured_content=value)
+        except TimeoutError:
+            return CallToolResult.failure(TIMEOUT)
+        except monty.MontyRuntimeError as exc:
+            if isinstance(exc.exception(), TimeoutError):
+                return CallToolResult.failure(TIMEOUT)
+            return CallToolResult.failure(str(exc)[:512])
+        except (monty.MontySyntaxError, ValueError) as exc:
+            return CallToolResult.failure(str(exc)[:512])
+        except monty.MontyError:
+            return CallToolResult.failure("The Python worker could not complete the program.")
