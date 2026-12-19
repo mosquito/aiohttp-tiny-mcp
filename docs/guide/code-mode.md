@@ -137,7 +137,7 @@ Call `sandbox.budget()` to inspect configured limits. Set these options on `Code
 | Option | Default | Scope |
 | --- | ---: | --- |
 | `max_processes` | 2 | Workers per registry and event loop in each server process |
-| `max_calls` | 32 | Operations, application functions and notifications per program |
+| `max_calls` | 32 | MCP operations, application functions and all `sandbox` calls per program |
 | `concurrency` | 8 | Concurrent calls in a program |
 | `timeout` | 10 s | Wall time, including the wait for a worker and host calls |
 | `memory_limit` | 32 MiB | Interpreter allocations |

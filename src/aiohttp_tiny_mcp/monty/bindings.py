@@ -55,10 +55,13 @@ class Bindings:
         self.tool_functions = {key: self.bind(key) for key in self.tools if attribute(key)}
         self.tool_functions["call"] = self.call
 
-    async def run(self, arguments: Any, invoke: Callable[[], Awaitable[Any]]) -> Any:
+    def count_call(self) -> None:
         if not self.remaining:
             raise RuntimeError("The program reached its call limit.")
         self.remaining -= 1
+
+    async def run(self, arguments: Any, invoke: Callable[[], Awaitable[Any]]) -> Any:
+        self.count_call()
         limits = self.mode.limits
         task = asyncio.current_task()
         assert task is not None
@@ -192,7 +195,6 @@ class Bindings:
             "prompts": monty.ExternalModule({"get": self.get}),
             "sandbox": monty.ExternalModule(
                 {
-                    "budget": self.mode.limits.budget,
                     "progress": self.progress,
                     "log": self.log,
                     **Catalogue(self).api(),

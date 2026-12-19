@@ -62,8 +62,8 @@ The program has no direct access to host files, environment variables,
 processes or the network. Operations use your permissions. You cannot call
 `code_mode` from the program. Tools and application functions can change data.
 
-`sandbox.budget()` gives configured limits. Tool calls, resource reads,
-prompts, application functions and updates count toward `max_calls`.
+`sandbox.budget()` gives configured limits. Each call to `sandbox`, `tools`,
+`resources`, `prompts` or an application function counts toward `max_calls`.
 Check `concurrency` and the byte limits. Return only the data you need.
 Positive sleep durations are disabled.
 The timeout includes queue time and host calls. The memory limit covers

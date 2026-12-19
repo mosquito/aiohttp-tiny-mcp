@@ -57,6 +57,18 @@ import sandbox, tools
     assert answer == "book"
 
 
+async def test_catalogue_and_tools_share_the_call_limit(run_code):
+    registry = Registry("test", "1", extensions=[CodeMode(max_calls=2)])
+
+    @registry.tool
+    async def echo(args: Item):
+        return args.name
+
+    for last in ("sandbox.search('echo')", "await tools.echo(name='a')"):
+        code = f"import sandbox, tools\nsandbox.budget()\nsandbox.tools()\n{last}"
+        assert "call limit" in await run_code(registry, code, error=True)
+
+
 async def test_principal_isolation():
     auth = Authorization(
         verifier=StaticVerifier(

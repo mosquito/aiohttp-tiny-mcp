@@ -126,6 +126,7 @@ class Catalogue:
     def api(self) -> dict[str, Any]:
         def checked(fn):
             def call(*args, **kwargs):
+                self.bindings.count_call()
                 limits = self.bindings.mode.limits
                 bounded_json([args, kwargs], limits.max_argument_bytes, "Arguments")
                 try:
@@ -138,6 +139,7 @@ class Catalogue:
             return call
 
         functions = {
+            "budget": self.bindings.mode.limits.budget,
             "guide": lambda: self.bindings.mode.GUIDE,
             "modules": lambda: self.names("modules"),
             "tools": lambda: self.names("tools"),
