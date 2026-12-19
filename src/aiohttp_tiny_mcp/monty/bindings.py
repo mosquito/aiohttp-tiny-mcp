@@ -15,6 +15,7 @@ from aiohttp_tiny_mcp.server.resource_auth import resource_refusal, visible_reso
 from aiohttp_tiny_mcp.server.specs import ResourceSpec
 
 from .dispatch import Operations
+from .functions import Function
 from .runtime import bounded_json, monty
 
 if TYPE_CHECKING:
@@ -129,6 +130,12 @@ class Bindings:
 
         return await self.run([name, kwargs], invoke)
 
+    def host_function(self, fn: Function) -> Callable[..., Awaitable[Any]]:
+        async def call(*args: Any, **kwargs: Any) -> Any:
+            return await self.run([args, kwargs], lambda: fn.invoke(*args, **kwargs))
+
+        return call
+
     def modules(self) -> dict[str, monty.ExternalModule]:
         tools = {
             name: self.bind(name)
@@ -141,4 +148,10 @@ class Bindings:
             "resources": monty.ExternalModule({"read": self.read}),
             "prompts": monty.ExternalModule({"get": self.get}),
             "sandbox": monty.ExternalModule({"budget": self.mode.limits.budget}),
+            **{
+                module: monty.ExternalModule(
+                    {name: self.host_function(fn) for name, fn in functions.items()}
+                )
+                for module, functions in self.mode.functions.items()
+            },
         }

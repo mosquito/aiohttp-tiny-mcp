@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Set
+from collections.abc import Callable, Set
+from typing import Any, TypeVar
 
 from pydantic import BaseModel, ConfigDict, PositiveFloat, PositiveInt
 
 from aiohttp_tiny_mcp import CallToolResult, Exchange, Extension, Hint, Registry, TextContent
 
 from .bindings import Bindings
+from .functions import RESERVED, Function, Modules, check_name
 from .runtime import TIMEOUT, Runtime, bounded_json, monty
 
 __all__ = ["CodeMode"]
+
+F = TypeVar("F", bound=Callable[..., Any])
 
 
 class Limits(BaseModel):
@@ -67,6 +71,7 @@ class CodeMode(Extension):
         tools: Set[str] | None = None,
         resources: Set[str] | None = None,
         prompts: Set[str] | None = None,
+        modules: Modules | None = None,
         max_processes: int = 2,
         max_calls: int = 32,
         concurrency: int = 8,
@@ -81,6 +86,10 @@ class CodeMode(Extension):
         self.tool_names = selected(tools)
         self.resource_uris = selected(resources)
         self.prompt_names = selected(prompts)
+        self.functions: dict[str, dict[str, Function]] = {}
+        for module, functions in (modules or {}).items():
+            for name, fn in functions.items():
+                self.function(module=module, name=name)(fn)
         self.limits = Limits(
             max_processes=max_processes,
             max_calls=max_calls,
@@ -92,6 +101,22 @@ class CodeMode(Extension):
             max_result_bytes=max_result_bytes,
             max_output_bytes=max_output_bytes,
         )
+
+    def function(self, *, module: str, name: str | None = None) -> Callable[[F], F]:
+        """Expose a host function. Interpreter memory limits do not apply to its work."""
+        check_name(module)
+        if module in RESERVED:
+            raise ValueError(f"Reserved module: {module}")
+
+        def register(fn: F) -> F:
+            key = getattr(fn, "__name__", "") if name is None else name
+            check_name(key)
+            if key in self.functions.get(module, {}):
+                raise ValueError(f"Duplicate function: {module}.{key}")
+            self.functions.setdefault(module, {})[key] = Function(fn)
+            return fn
+
+        return register
 
     def attach(self, registry: Registry) -> None:
         registry.tool(self.code_mode, annotations=Hint.DESTRUCTIVE | ~Hint.READ_ONLY)
