@@ -1,0 +1,150 @@
+# Code Mode
+
+Use one `code_mode` call to combine operations and return a small JSON result.
+Install the optional interpreter on Python 3.11 or later.
+
+```console
+$ pip install 'aiohttp-tiny-mcp[monty]'
+```
+
+The base package works on Python 3.10 without Monty. Import `CodeMode`
+from `aiohttp_tiny_mcp.monty` only in applications that use it.
+
+## Run a program
+
+This server supplies a tool and an application function. The program gets two
+readings in parallel and returns their mean. The client sends one string in
+the `code` argument.
+
+<!-- name: async test_code_mode; fixtures: monty -->
+```python
+from pydantic import BaseModel
+
+from aiohttp_tiny_mcp import Registry
+from aiohttp_tiny_mcp.monty import CodeMode
+from aiohttp_tiny_mcp.testing import connect
+
+
+class Reading(BaseModel):
+    sensor: str
+
+
+mode = CodeMode(tools={"read"}, resources=set(), prompts=set())
+
+
+@mode.function(module="units")
+def celsius(value: float) -> float:
+    """Convert a temperature from Fahrenheit to Celsius."""
+    return (value - 32) * 5 / 9
+
+
+registry = Registry("sensors", "1", extensions=[mode])
+
+
+@registry.tool
+async def read(args: Reading):
+    return {"value": {"north": 32, "south": 68}[args.sensor]}
+
+
+program = """
+import asyncio
+import statistics
+import tools
+import units
+
+rows = await asyncio.gather(tools.read(sensor="north"), tools.read(sensor="south"))
+values = [await units.celsius(row["value"]) for row in rows]
+{"average": statistics.mean(values)}
+"""
+
+async with connect(registry) as client:
+    result = await client.call_tool("code_mode", {"code": program})
+    assert result.structured_content == {"average": 10}
+```
+
+You can also call `registry.extension(mode)` before you start the server.
+Register application functions before you install the extension.
+Use `CodeMode(modules={"units": {"celsius": celsius}})` to supply a mapping.
+Use `await` for both synchronous and asynchronous application functions.
+The host checks annotated arguments and results. Expose only trusted functions.
+
+## Find operations
+
+Import `sandbox` in the program. Call `sandbox.modules()`, `sandbox.tools()`,
+`sandbox.resources()` or `sandbox.prompts()` to list names. Use
+`sandbox.search("temperature")` to find entries. Use
+`sandbox.describe("tools.read")` for a signature and description.
+Monty implements a subset of Python. For example, check
+`sandbox.describe("statistics")` before you select a function.
+
+A client can also read `code-mode://guide`, `code-mode://modules`,
+`code-mode://tools`, `code-mode://resources` and `code-mode://prompts`.
+The guide is Markdown. The other resources contain JSON for the current caller.
+
+| Import | Example | Result |
+| --- | --- | --- |
+| `tools` | `await tools.read(sensor="north")` | Structured JSON if available |
+| `tools` | `await tools.call("find-item", key="a")` | Use the exact name for a reserved or invalid Python name |
+| `resources` | `await resources.read("data://item/a")` | An object with `contents`, including URIs, text or blobs and MIME types |
+| `prompts` | `await prompts.get("summary", topic="a")` | An object with `messages`, including roles and content |
+
+A tool with one text block returns a string. One binary block returns a typed
+object. Multiple blocks return a list of typed objects. Catch `ToolError` to
+handle a failed operation inside a program. This name is an alias for
+`RuntimeError`. An unhandled error gives an MCP tool error.
+
+The last expression supplies the JSON result. Print output is discarded.
+Read the JSON text from `result.content[0].text` on older revisions.
+Use `await sandbox.progress(1, 2, "Ready")` or
+`await sandbox.log("info", "Ready")` to send updates on the current request.
+
+## Select access and presentation
+
+`CodeMode()` exposes all permitted tools, registered resources and prompts.
+Set each filter independently. For example, `resources={"data://item/{name}"}`
+selects the registered template. An empty set excludes all entries in that group.
+The program uses the original caller, authorization checks and middleware.
+It cannot call `code_mode` again. Use the resource and prompt modules for those
+operations. The corresponding transport helper tools are unavailable inside a program.
+
+With the extension installed, clients see both native tools and `code_mode`
+by default. Use `?tools=code` or `?tools=native` to select one interface.
+Repeat `tools=native&tools=code` for both. On stdio pass `tools="code"` or
+`tools="native"` to `run_stdio` or `serve_stdio`. Omit the option for both.
+Native mode hides the Code Mode resources. Code mode keeps the permitted
+inner tools available. These options control presentation. Use permissions
+and filters to restrict access.
+
+Accept `text/event-stream` for HTTP program calls. Use `Endpoint.setup` or
+`Endpoint.app` for automatic shutdown. If you install routes manually, call
+`await registry.aclose()` when the server stops.
+
+## Limits and effects
+
+Call `sandbox.budget()` to inspect configured limits. Set these options on `CodeMode`.
+
+| Option | Default | Scope |
+| --- | ---: | --- |
+| `max_processes` | 2 | Workers per registry and event loop in each server process |
+| `max_calls` | 32 | Operations, application functions and notifications per program |
+| `concurrency` | 8 | Concurrent calls in a program |
+| `timeout` | 10 s | Wall time, including the wait for a worker and host calls |
+| `memory_limit` | 32 MiB | Interpreter allocations |
+| `max_code_bytes` | 64 KiB | UTF-8 source |
+| `max_argument_bytes` | 256 KiB | JSON arguments per call |
+| `max_result_bytes` | 256 KiB | JSON result per call |
+| `max_output_bytes` | 256 KiB | Final JSON value |
+
+Each program gets a fresh session. The interpreter time limit is the smaller
+of 2 seconds and `timeout`. Positive sleep durations are disabled. The limits
+on recursion depth and suspensions are 128 and 1024. A single operation can
+finish after the timer. Process memory can exceed the interpreter allocation
+limit. Host functions run outside that limit. A synchronous function can
+continue in a thread after cancellation.
+
+The program cannot directly access host files, processes, environment variables
+or the network. A permitted tool or application function can change data.
+The tool always has the destructive hint on revisions that support annotations.
+If an operation needs user input, call it directly outside the program.
+The server does not restart the program. Completed writes persist after errors
+or timeouts. Check the result before you retry.

@@ -49,6 +49,7 @@ guide/icons
 guide/resources
 guide/caching
 guide/extensions
+guide/code-mode
 guide/extension-compatibility
 guide/dynamic-skills
 guide/tasks
