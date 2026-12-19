@@ -61,6 +61,7 @@ from .protocol.models import (
     TextContent,
     TextResourceContents,
 )
+from .protocol.schema import Text
 from .protocol.selection import AdapterSet
 from .server.caching import Cache, CacheHint
 from .server.exchange import Exchange
@@ -142,6 +143,7 @@ __all__ = [
     "TaskHandle",
     "TaskMaybe",
     "TaskStatus",
+    "Text",
     "TextContent",
     "TextResourceContents",
     "TransportError",

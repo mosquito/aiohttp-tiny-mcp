@@ -1672,8 +1672,14 @@ function buildField(name, property, isRequired, into) {
     input.placeholder = kind === "array" ? "[]" : "{}";
     if (property.default !== undefined && property.default !== null) input.value = JSON.stringify(property.default, null, 2);
   } else {
-    input = element("input");
-    input.type = "text";
+    if (kind === "string" && effective["x-multiline"] === true && into.id !== "endpoint-parameters") {
+      input = element("textarea");
+      input.rows = 10;
+      input.spellcheck = false;
+    } else {
+      input = element("input");
+      input.type = "text";
+    }
     if (property.default !== undefined && property.default !== null) input.value = property.default;
   }
 
@@ -1757,7 +1763,7 @@ function readFields(fields) {
       } catch (error) {
         throw new Error(`${name}: ${error.message}`);
       }
-    } else values[name] = raw;
+    } else values[name] = input.tagName === "TEXTAREA" ? input.value : raw;
   });
   return values;
 }

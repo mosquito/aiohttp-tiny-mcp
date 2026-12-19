@@ -51,6 +51,23 @@ returns.
 Field descriptions and constraints go the same way. `Field(..., description=...)`
 reaches the model; `ge`/`le` reach both the model and the validator.
 
+## Multiline text in the Console
+
+Use `str` for one line and `Text` for a resizable text area in the Console.
+Press Enter to add a line. The Console preserves indentation and line breaks.
+The tool receives a string. The annotation adds `"x-multiline": true` to the
+field schema.
+
+<!-- name: test_tools -->
+```python
+from aiohttp_tiny_mcp import Text
+
+
+class Note(BaseModel):
+    title: str
+    body: Text
+```
+
 ## Names, titles and hints
 
 <!-- name: test_tools -->

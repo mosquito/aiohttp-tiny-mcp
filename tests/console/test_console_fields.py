@@ -17,7 +17,8 @@ pytestmark = [pytest.mark.skipif(NODE is None, reason="node is not installed")]
 DOM = """
 function element(tag, className, text) {
   return {
-    tag, className, text, dataset: {}, children: [], checked: false, _value: undefined,
+    tag, tagName: tag.toUpperCase(), className, text, dataset: {}, children: [],
+    checked: false, _value: undefined,
     validity: {badInput: false},
     get valueAsNumber() { return this.value === "" ? NaN : Number(this.value); },
     listeners: {},
@@ -80,6 +81,22 @@ process.stdout.write(JSON.stringify({{
         [NODE, "-e", driver], capture_output=True, text=True, check=True, timeout=10
     )
     return json.loads(result.stdout)
+
+
+def test_multiline_strings_preserve_whitespace():
+    text = "  first line\n    second line\n"
+    schema = {"type": "string", "default": text, "x-multiline": True}
+    field = render(schema, required=True)
+    assert field["tag"] == "textarea"
+    assert field["values"] == {"value": text}
+    assert render({**schema, "default": ""}, required=True)["missing"] == 1
+    assert render({**schema, "x-multiline": False})["tag"] == "input"
+
+    nullable = {"anyOf": [schema, {"type": "null"}], "default": text}
+    assert render(nullable, null_states=[True])["values"] == {"value": None}
+    restored = render(nullable, null_states=[True, False])
+    assert restored["tag"] == "textarea"
+    assert restored["values"] == {"value": text}
 
 
 def test_named_oneof_choices_and_default():

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import copy
 import re
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+Text = Annotated[str, Field(json_schema_extra={"x-multiline": True})]
 
 HEADER_ANNOTATION = "x-mcp-header"
 HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")

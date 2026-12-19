@@ -4,6 +4,7 @@ import pytest
 from jsonschema import ValidationError, validate
 from pydantic import BaseModel, Field
 
+from aiohttp_tiny_mcp import Text
 from aiohttp_tiny_mcp.protocol.schema import (
     header_params,
     inline_refs,
@@ -31,6 +32,20 @@ class Routed(BaseModel):
 
 class Wrapper(BaseModel):
     inner: Inner | None = None
+
+
+def test_multiline_text_keeps_its_hint_on_nullable_fields():
+    class Note(BaseModel):
+        title: str
+        body: Text | None = None
+
+    schema = json_schema(Note)
+    assert "x-multiline" not in schema["properties"]["title"]
+    legacy = simplify_legacy_schema(schema)
+    assert legacy is not None
+    assert legacy["properties"]["body"]["x-multiline"] is True
+    text = "first\n  second\n"
+    assert Note(title="Note", body=text).body == text
 
 
 def test_json_schema_keeps_refs_for_full_fidelity():
