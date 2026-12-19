@@ -23,8 +23,9 @@ optimized for low-overhead HTTP and stdio operation. See
 [performance](#performance) for reproducible measurements and methodology.
 
 With the optional `monty` extra, [Code Mode](https://mosquito.github.io/aiohttp-tiny-mcp/guide/code-mode.html) lets a model send one
-sandboxed Python program that combines tool calls and returns a small JSON
-result.
+Python program that combines tool calls and returns a small JSON result. The
+program runs in [Monty](https://github.com/pydantic/monty), a sandbox interpreter for Python code that a
+model writes. It does not run in the Python interpreter of your server.
 
 ## Shared state (optional)
 

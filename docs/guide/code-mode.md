@@ -1,7 +1,9 @@
 # Code Mode
 
 Use one `code_mode` call to combine operations and return a small JSON result.
-Install the optional interpreter on Python 3.11 or later.
+The program runs in [Monty](https://github.com/pydantic/monty), a sandbox interpreter for Python code that a
+model writes. Monty is not CPython. It implements a subset of Python and gives
+the program no direct access to the host. Install it on Python 3.11 or later.
 
 ```console
 $ pip install 'aiohttp-tiny-mcp[monty]'
@@ -147,8 +149,10 @@ continue in a thread after cancellation.
 Code Mode gives a program no new permissions. Each operation uses the original
 caller, authorization checks and middleware.
 
-The program runs in a separate interpreter process. It cannot directly access
-host files, processes, environment variables or the network.
+[Monty](https://github.com/pydantic/monty) runs the program in a separate worker process, not in the Python
+interpreter of the server. The program cannot directly access host files,
+processes, environment variables or the network. If a program makes a worker
+fail, Monty replaces the worker and the server continues.
 
 The sandbox limits the code. It does not limit the effects of permitted
 operations.
