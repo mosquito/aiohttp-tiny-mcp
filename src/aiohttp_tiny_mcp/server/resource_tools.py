@@ -31,6 +31,28 @@ PROMPT_TOOL_NAMES = frozenset({"mcp_prompts_list", "mcp_prompts_get"})
 #: The scheme of a prompt that a client reads as a resource.
 PROMPT_SCHEME = "prompt:"
 NATIVE = frozenset({"native"})
+TOOL_MODES = frozenset({"native", "code"})
+
+
+def tool_modes(registry: Registry, request: RequestLike) -> frozenset[str]:
+    """Select the outer tool interface. The inner catalogue uses separate filters."""
+    if registry.code_mode is None:
+        return TOOL_MODES
+    if not isinstance(request, web.Request):
+        from .stdio import StdioRequest
+
+        return request.tool_modes if isinstance(request, StdioRequest) else TOOL_MODES
+    modes = frozenset(request.query.getall("tools", []))
+    if not modes <= TOOL_MODES:
+        raise web.HTTPBadRequest(text="tools must be native or code")
+    return modes or TOOL_MODES
+
+
+def hidden_resources(ex: Exchange) -> frozenset[str]:
+    runtime = ex.registry.code_mode
+    if runtime is not None and "code" not in tool_modes(ex.registry, ex.request):
+        return runtime.addresses
+    return frozenset()
 
 
 def resource_modes(registry: Registry, request: RequestLike) -> frozenset[str]:
@@ -87,6 +109,7 @@ def prompt_modes(registry: Registry, request: RequestLike) -> frozenset[str]:
 
 def check_options(registry: Registry, request: RequestLike) -> None:
     """Refuse a connection whose form options have an unknown value."""
+    tool_modes(registry, request)
     resource_modes(registry, request)
     prompt_modes(registry, request)
     extensions_option(request)
@@ -271,10 +294,12 @@ async def mcp_resources_list(args: ResourceListArguments, ex: Exchange) -> CallT
     query = (args.query or "").casefold()
     with_prompts = prompts_as_resources(ex.registry, ex.request)
     if args.templates is not True:
+        hidden = hidden_resources(ex)
         entries.extend(
             (f"resource:{definition.uri}", definition)
             for spec in ex.registry.resources_fixed.values()
             if isinstance(definition := ex.adapter.describe_resource(spec), ResourceDef)
+            and definition.uri not in hidden
             and query in definition.uri.casefold()
         )
         if with_prompts:

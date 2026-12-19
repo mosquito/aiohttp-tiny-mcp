@@ -1,0 +1,180 @@
+"""Optional Python programs for a local MCP registry."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Set
+from typing import Any, ClassVar, TypeVar
+
+from pydantic import BaseModel, ConfigDict, PositiveFloat, PositiveInt
+
+from aiohttp_tiny_mcp import CallToolResult, Exchange, Extension, Hint, Registry, TextContent
+
+from .bindings import Bindings
+from .functions import RESERVED, Function, Modules, check_name
+from .guide import DEFAULT_GUIDE
+from .resources import publish
+from .runtime import TIMEOUT, Runtime, bounded_json, monty
+
+__all__ = ["CodeMode"]
+
+F = TypeVar("F", bound=Callable[..., Any])
+
+
+class Limits(BaseModel):
+    model_config = ConfigDict(frozen=True, strict=True, allow_inf_nan=False)
+    max_processes: PositiveInt
+    max_calls: PositiveInt
+    concurrency: PositiveInt
+    timeout: PositiveFloat
+    memory_limit: PositiveInt
+    max_code_bytes: PositiveInt
+    max_argument_bytes: PositiveInt
+    max_result_bytes: PositiveInt
+    max_output_bytes: PositiveInt
+
+    def interpreter(self) -> monty.ResourceLimits:
+        return {
+            "max_feed_duration_secs": min(2.0, self.timeout),
+            "max_total_sleep_secs": 0.0,
+            "max_memory": self.memory_limit,
+            "max_recursion_depth": 128,
+            "max_suspensions": 1024,
+        }
+
+    def budget(self) -> dict[str, int | float]:
+        limits = self.model_dump()
+        limits.update(self.interpreter())
+        del limits["max_memory"]
+        return limits
+
+
+class Program(BaseModel):
+    code: str
+
+
+def selected(names: Set[str] | None) -> frozenset[str] | None:
+    if names is None:
+        return None
+    if isinstance(names, str) or not all(isinstance(name, str) for name in names):
+        raise TypeError("Use a set of names.")
+    return frozenset(names)
+
+
+class CodeMode(Extension):
+    """Run one Python program with the operations that the caller can use.
+
+    Omit a filter to include all permitted entries. Use an empty set to exclude all.
+    Resource filters contain registered URIs or URI templates.
+
+    The memory limit counts interpreter allocations. It does not bound process
+    memory or a host callback. One long operation can finish after the timer.
+    A timeout does not undo changes or stop a synchronous host function.
+    """
+
+    GUIDE: ClassVar[str] = DEFAULT_GUIDE
+
+    def __init__(
+        self,
+        *,
+        tools: Set[str] | None = None,
+        resources: Set[str] | None = None,
+        prompts: Set[str] | None = None,
+        modules: Modules | None = None,
+        max_processes: int = 2,
+        max_calls: int = 32,
+        concurrency: int = 8,
+        timeout: float = 10.0,
+        memory_limit: int = 32 * 1024 * 1024,
+        max_code_bytes: int = 64 * 1024,
+        max_argument_bytes: int = 256 * 1024,
+        max_result_bytes: int = 256 * 1024,
+        max_output_bytes: int = 256 * 1024,
+    ) -> None:
+        super().__init__("aiohttp-tiny-mcp/code-mode")
+        publish(self)
+        self.tool_names = selected(tools)
+        self.resource_uris = selected(resources)
+        self.prompt_names = selected(prompts)
+        self.functions: dict[str, dict[str, Function]] = {}
+        for module, functions in (modules or {}).items():
+            for name, fn in functions.items():
+                self.function(module=module, name=name)(fn)
+        self.limits = Limits(
+            max_processes=max_processes,
+            max_calls=max_calls,
+            concurrency=concurrency,
+            timeout=timeout,
+            memory_limit=memory_limit,
+            max_code_bytes=max_code_bytes,
+            max_argument_bytes=max_argument_bytes,
+            max_result_bytes=max_result_bytes,
+            max_output_bytes=max_output_bytes,
+        )
+
+    def function(self, *, module: str, name: str | None = None) -> Callable[[F], F]:
+        """Expose a host function. Interpreter memory limits do not apply to its work."""
+        check_name(module)
+        if module in RESERVED:
+            raise ValueError(f"Reserved module: {module}")
+
+        def register(fn: F) -> F:
+            key = getattr(fn, "__name__", "") if name is None else name
+            check_name(key)
+            if key in self.functions.get(module, {}):
+                raise ValueError(f"Duplicate function: {module}.{key}")
+            self.functions.setdefault(module, {})[key] = Function(fn)
+            return fn
+
+        return register
+
+    def attach(self, registry: Registry) -> None:
+        registry.tool(
+            self.code_mode, annotations=Hint.DESTRUCTIVE | ~Hint.READ_ONLY, streaming=True
+        )
+        registry.code_mode = Runtime(
+            self.limits.max_processes, self.limits.timeout, frozenset(self.resources)
+        )
+
+    async def code_mode(self, args: Program, ex: Exchange) -> CallToolResult:
+        """Combine MCP calls in Python. The last expression gives the JSON result.
+
+        Read code-mode://guide or run `import sandbox; sandbox.guide()` for examples.
+        Use sandbox.tools(), sandbox.modules(), sandbox.search(query),
+        sandbox.describe(name) and sandbox.budget() to plan calls.
+        Import tools, resources or prompts and await calls. Catch ToolError
+        for a failed operation. A timeout does not undo writes.
+        """
+        runtime = ex.registry.code_mode
+        assert runtime is not None
+        limits = self.limits
+        if len(args.code.encode()) > limits.max_code_bytes:
+            return CallToolResult.failure(f"Code exceeds {limits.max_code_bytes} bytes.")
+        bindings = Bindings(self, ex)
+        try:
+            async with runtime.session(
+                limits=limits.interpreter(),
+                modules=bindings.modules(),
+                identity=ex.principal.identity if ex.principal is not None else None,
+            ) as session:
+                try:
+                    value = await session.feed_run(
+                        args.code,
+                        cwd="/",
+                        os=bindings.handle_os,
+                        inputs={"ToolError": RuntimeError},
+                        print_callback=lambda *_: None,
+                    )
+                finally:
+                    await bindings.aclose()
+            text = bounded_json(value, limits.max_output_bytes, "Output")
+            return CallToolResult(content=[TextContent(text=text)], structured_content=value)
+        except TimeoutError:
+            return CallToolResult.failure(TIMEOUT)
+        except monty.MontyRuntimeError as exc:
+            if isinstance(exc.exception(), TimeoutError):
+                return CallToolResult.failure(TIMEOUT)
+            return CallToolResult.failure(str(exc)[:512])
+        except (monty.MontySyntaxError, ValueError) as exc:
+            return CallToolResult.failure(str(exc)[:512])
+        except monty.MontyError:
+            return CallToolResult.failure("The Python worker could not complete the program.")

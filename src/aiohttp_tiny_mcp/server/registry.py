@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
 from aiohttp_tiny_mcp.auth import Authentication, Principal, Query
@@ -27,6 +27,9 @@ from .resource_tools import (
 )
 from .specs import Bound, PromptSpec, ResourceSpec, ToolSpec
 from .task_records import TaskRecords
+
+if TYPE_CHECKING:
+    from aiohttp_tiny_mcp.monty.runtime import Runtime
 
 
 class Registry:
@@ -62,6 +65,7 @@ class Registry:
         icons: Sequence[Icon | Icons] | None = None,
         website_url: str | None = None,
         middlewares: Sequence[Middleware] = (),
+        extensions: Iterable[Extension] = (),
     ) -> None:
         self.info = Implementation(
             name=name, version=version, icons=expand_icons(icons), website_url=website_url
@@ -94,6 +98,9 @@ class Registry:
         self.extensions: dict[str, ExtensionSpec] = {}
         #: The task records, set when the Tasks extension is installed.
         self.task_records: TaskRecords | None = None
+        self.code_mode: Runtime | None = None
+        for extension in extensions:
+            self.extension(extension)
 
     @property
     def auth(self) -> Authentication | tuple[Authentication, ...] | None:
@@ -220,8 +227,12 @@ class Registry:
         The transports call this when they stop. It cancels the task
         coroutines that `Exchange.create_task` started here.
         """
-        if self.task_records is not None:
-            await self.task_records.aclose()
+        try:
+            if self.task_records is not None:
+                await self.task_records.aclose()
+        finally:
+            if self.code_mode is not None:
+                await self.code_mode.aclose()
 
     @property
     def broadcasts(self) -> frozenset[str]:

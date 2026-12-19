@@ -63,7 +63,9 @@ jobs:
 
       - run: uv run ruff format --check .
       - run: uv run ruff check .
-      - run: uv run ty check src/ examples/
+      - run: >-
+          uv run --isolated --python 3.13 --all-extras
+          ty check --python-version ${{ matrix.python }} src/ examples/
       - run: uv run pytest -v --cov
         env:
           POSTGRES_URL: postgresql://mcp:mcp@127.0.0.1:5432/mcp

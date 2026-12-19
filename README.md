@@ -22,6 +22,11 @@ It supports five protocol revisions from the same handler declarations, and is
 optimized for low-overhead HTTP and stdio operation. See
 [performance](#performance) for reproducible measurements and methodology.
 
+With the optional `monty` extra, [Code Mode](https://mosquito.github.io/aiohttp-tiny-mcp/guide/code-mode.html) lets a model send one
+Python program that combines tool calls and returns a small JSON result. The
+program runs in [Monty](https://github.com/pydantic/monty), a sandbox interpreter for Python code that a
+model writes. It does not run in the Python interpreter of your server.
+
 ## Shared state (optional)
 
 `Registry` uses in-memory sessions and events by default, which is suitable for
@@ -222,6 +227,7 @@ Start with [the documentation overview](https://mosquito.github.io/aiohttp-tiny-
 5. [Authentication](https://mosquito.github.io/aiohttp-tiny-mcp/guide/auth.html): Basic, Bearer, GitHub sign-in, custom policies, and permissions.
 6. [Stores and hubs](https://mosquito.github.io/aiohttp-tiny-mcp/deployment/stores.html): shared backend contracts and deployment requirements.
 7. [Extensions and skills](https://mosquito.github.io/aiohttp-tiny-mcp/guide/extensions.html): custom methods, skill directories, and tools for clients without the methods.
+8. [Code Mode](https://mosquito.github.io/aiohttp-tiny-mcp/guide/code-mode.html): one sandboxed Python program that combines tool calls, with its limits and security properties.
 
 The server supports `2026-07-28`, `2025-11-25`, `2025-06-18`, `2025-03-26`
 and `2024-11-05`.

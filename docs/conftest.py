@@ -13,6 +13,12 @@ from aiohttp_tiny_mcp.testing import serving
 
 
 @pytest.fixture
+def monty():
+    """Run the Code Mode guide only with the optional interpreter."""
+    pytest.importorskip("pydantic_monty")
+
+
+@pytest.fixture
 async def serve():
     """Put an `Endpoint` on a real socket and answer with its URL.
 

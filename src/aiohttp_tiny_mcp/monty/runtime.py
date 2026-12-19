@@ -1,0 +1,110 @@
+"""Each registry owns its workers. Only idle workers pass between programs."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager, nullcontext
+from typing import Any
+from weakref import WeakValueDictionary
+
+try:
+    import pydantic_monty as monty
+except ModuleNotFoundError as exc:
+    if exc.name != "pydantic_monty":
+        raise
+    if sys.version_info < (3, 11):
+        raise ImportError("aiohttp-tiny-mcp[monty] requires Python 3.11 or later.") from exc
+    raise ImportError("Install aiohttp-tiny-mcp[monty] on Python 3.11 or later.") from exc
+
+
+TIMEOUT = "The program timed out. Changes may persist. Check the result before you retry."
+
+
+def check_keys(value: Any) -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError("JSON object keys must be strings.")
+            check_keys(item)
+    elif isinstance(value, (tuple, list)):
+        for item in value:
+            check_keys(item)
+
+
+def bounded_json(value: Any, limit: int, label: str) -> str:
+    encoder = json.JSONEncoder(allow_nan=False, ensure_ascii=False, separators=(",", ":"))
+    data = bytearray()
+    try:
+        for part in encoder.iterencode(value):
+            data.extend(part.encode())
+            if len(data) > limit:
+                break
+    except (TypeError, ValueError, RecursionError, OverflowError):
+        raise ValueError(f"{label} must be a JSON value.") from None
+    if len(data) > limit:
+        raise ValueError(f"{label} exceeds {limit} bytes.")
+    # Check keys only after the encoder has rejected cycles and bounded the work.
+    check_keys(value)
+    return data.decode()
+
+
+class Runtime:
+    def __init__(self, max_processes: int, timeout: float, addresses: frozenset[str]) -> None:
+        self.addresses = addresses
+        self.max_processes = max_processes
+        self.timeout = timeout
+        self._pools: dict[asyncio.AbstractEventLoop, monty.AsyncMonty] = {}
+        self._locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+        self.slots = WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str], asyncio.Semaphore]()
+
+    async def pool(self) -> monty.AsyncMonty:
+        loop = asyncio.get_running_loop()
+        async with self._locks.setdefault(loop, asyncio.Lock()):
+            if loop not in self._pools:
+                pool = monty.AsyncMonty(
+                    max_processes=self.max_processes,
+                    checkout_timeout=self.timeout,
+                    request_timeout=self.timeout,
+                )
+                self._pools[loop] = await pool.__aenter__()
+            return self._pools[loop]
+
+    @asynccontextmanager
+    async def session(
+        self,
+        *,
+        limits: monty.ResourceLimits | None = None,
+        modules: dict[str, monty.ExternalModule] | None = None,
+        identity: str | None = None,
+    ) -> AsyncGenerator[monty.AsyncMontySession, None]:
+        if sys.version_info < (3, 11):
+            raise RuntimeError("Code Mode requires Python 3.11 or later.")
+        # Leave one worker for another principal when the pool has capacity.
+        gate = (
+            self.slots.setdefault(
+                (asyncio.get_running_loop(), identity),
+                asyncio.Semaphore(max(1, self.max_processes - 1)),
+            )
+            if identity is not None
+            else nullcontext()
+        )
+        async with asyncio.timeout(self.timeout), gate:
+            pool = await self.pool()
+            async with pool.checkout(
+                limits=limits, external_modules=modules, os_policy={"sleep": "call_host"}
+            ) as session:
+                yield session
+
+    async def aclose(self) -> None:
+        loop = asyncio.get_running_loop()
+        lock = self._locks.get(loop)
+        if lock is None:
+            return
+        async with lock:
+            pool = self._pools.pop(loop, None)
+            if pool is not None:
+                await pool.__aexit__(None, None, None)
+            self._locks.pop(loop, None)

@@ -19,6 +19,7 @@ from aiohttp_tiny_mcp.protocol.core import (
     DecodeFailure,
     Failure,
     FailureKind,
+    Operation,
     Preamble,
     Rejected,
 )
@@ -28,6 +29,7 @@ from aiohttp_tiny_mcp.protocol.selection import AdapterSet
 from .dispatcher import Dispatcher
 from .exchange import Exchange, is_reply, relay_reply
 from .registry import Registry
+from .resource_tools import TOOL_MODES
 from .tasks import stop
 
 log = logging.getLogger("aiohttp_tiny_mcp")
@@ -42,10 +44,14 @@ class StdioRequest:
         self,
         app_state: dict[Any, Any] | None = None,
         *,
+        tools: Literal["native", "code"] | None = None,
         resources: Literal["native", "tool"] | None = None,
         prompts: Literal["native", "resource", "tool"] | None = None,
         extensions: Literal["native", "core"] | None = None,
     ) -> None:
+        if tools is not None and tools not in TOOL_MODES:
+            raise ValueError("tools must be native or code")
+        self.tool_modes = frozenset({tools}) if tools else TOOL_MODES
         if resources not in (None, "native", "tool"):
             raise ValueError("resources must be native or tool")
         if prompts not in (None, "native", "resource", "tool"):
@@ -65,6 +71,7 @@ async def serve_stdio(
     *,
     adapters: AdapterSet | None = None,
     app_state: dict[Any, Any] | None = None,
+    tools: Literal["native", "code"] | None = None,
     resources: Literal["native", "tool"] | None = None,
     prompts: Literal["native", "resource", "tool"] | None = None,
     extensions: Literal["native", "core"] | None = None,
@@ -72,7 +79,11 @@ async def serve_stdio(
     """Serve an injectable reader/writer pair, without requiring process stdin/stdout."""
     adapters = adapters or AdapterSet.default()
     dispatcher = Dispatcher(registry)
-    request = StdioRequest(app_state, resources=resources, prompts=prompts, extensions=extensions)
+    if tools == "code" and registry.code_mode is None:
+        raise ValueError("tools=code requires CodeMode")
+    request = StdioRequest(
+        app_state, tools=tools, resources=resources, prompts=prompts, extensions=extensions
+    )
     adapter: Adapter | None = None
     active: dict[str | int, tuple[Exchange, asyncio.Task[None]]] = {}
     declared: dict[str, Any] = {}
@@ -168,7 +179,13 @@ async def serve_stdio(
                 # Run it inline only where nothing can come back from the client. A
                 # handler that waits for an answer needs this loop to keep reading, and
                 # a client that offers its model can still be asked for a completion.
-                if not selected.can_ask and not ex.can_ask and not ex.can_push_request:
+                # The reader must also accept cancellation while a program waits.
+                program = (
+                    registry.code_mode is not None
+                    and item.operation is Operation.CALL_TOOL
+                    and item.target == "code_mode"
+                )
+                if not (selected.can_ask or ex.can_ask or ex.can_push_request or program):
                     attach(ex)
                     outcome = await dispatcher.run(ex)
                     if not item.is_notification:
@@ -218,6 +235,7 @@ async def run_stdio(
     *,
     adapters: AdapterSet | None = None,
     app_state: dict[Any, Any] | None = None,
+    tools: Literal["native", "code"] | None = None,
     resources: Literal["native", "tool"] | None = None,
     prompts: Literal["native", "resource", "tool"] | None = None,
     extensions: Literal["native", "core"] | None = None,
@@ -230,6 +248,7 @@ async def run_stdio(
         write_stdout,
         adapters=adapters,
         app_state=app_state,
+        tools=tools,
         resources=resources,
         prompts=prompts,
         extensions=extensions,

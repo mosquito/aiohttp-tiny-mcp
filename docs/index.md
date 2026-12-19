@@ -22,6 +22,8 @@ automatically.
    `SessionStore`, and `Hub` before deploying more than one worker.
 4. [Authentication](guide/auth.md) — configure Basic, Bearer, custom policies,
    and permissions through `Registry(auth=...)`.
+5. [Code Mode](guide/code-mode.md) — let a model combine tool calls in one
+   sandboxed Python program.
 
 The library supports `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25`,
 and `2026-07-28` from one set of handlers. Use the
@@ -49,6 +51,7 @@ guide/icons
 guide/resources
 guide/caching
 guide/extensions
+guide/code-mode
 guide/extension-compatibility
 guide/dynamic-skills
 guide/tasks

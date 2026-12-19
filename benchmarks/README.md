@@ -12,6 +12,20 @@ uv run python -m benchmarks.run --operations call text list
 uv run python -m benchmarks.schema_cost                  # one request, no socket
 ```
 
+## Code Mode
+
+Run `uv run --extra monty python -m benchmarks.code_mode --calls 100`
+on Python 3.11 or later. This separate benchmark uses a local HTTP server.
+It lists sensors, reads eight values in parallel and checks their sum.
+The direct client makes nine calls. The program makes the same reads in
+one client call.
+
+The cold row measures the first workflow after discovery. It includes worker
+startup for Code Mode. The warm row repeats the workflow with the same client
+and worker. Times are in milliseconds. Byte counts include the JSON tool
+results only. The benchmark excludes request data and transport framing
+from these counts. A failed call or a wrong sum causes a nonzero exit.
+
 ## What is measured
 
 Three matrices, not two pairings.
