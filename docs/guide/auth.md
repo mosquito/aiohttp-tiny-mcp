@@ -752,9 +752,10 @@ The provider always verifies the ID token:
 - `iss` must equal the configured issuer. The client ID must be the only
   audience in `aud`. The provider rejects tokens with additional audiences
   even when `azp` matches. If present, `azp` must equal the client ID.
-- `exp` and `iat` are required and are checked with 60 seconds of leeway.
+- `exp` and `iat` are required. These values and the optional `nbf` must be
+  finite JSON numbers. The time checks allow 60 seconds of clock tolerance.
 - `nonce` must equal the value that the server sent for this sign-in.
-- `sub` must be a non-empty string.
+- `sub` must contain 1 to 255 ASCII characters.
 
 The provider keeps the key set for five minutes, so a key that the provider
 removes stops working within this time. When no cached key matches the token,

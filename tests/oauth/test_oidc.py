@@ -397,6 +397,10 @@ def list_algorithm(claims):
         pytest.param({"raw_token": list_algorithm}, id="algorithm-not-string"),
         pytest.param({"claims": {"sub": None}}, id="no-subject"),
         pytest.param({"claims": {"sub": ""}}, id="empty-subject"),
+        pytest.param({"claims": {"sub": "a" * 256}}, id="long-subject"),
+        pytest.param({"claims": {"sub": "café"}}, id="non-ascii-subject"),
+        pytest.param({"claims": {"sub": 1}}, id="numeric-subject"),
+        pytest.param({"claims": {"iat": None}}, id="missing-iat"),
         pytest.param({"algorithm": "HS256"}, id="symmetric"),
         pytest.param({"raw_token": unsigned}, id="unsigned"),
         pytest.param({"kid": "unknown"}, id="unknown-key"),
@@ -453,6 +457,31 @@ async def test_max_age_requires_signed_auth_time(idp, unused_tcp_port, auth_time
         callback, _ = await sign_in(server, client, idp)
         assert callback.query["error"] == "temporarily_unavailable"
         assert "code" not in callback.query
+
+
+@pytest.mark.parametrize("name", ["iat", "exp", "nbf"])
+@pytest.mark.parametrize("value", ["number", True, None, [], {}, float("inf"), float("nan")])
+async def test_invalid_date_types_are_refused(idp, unused_tcp_port, name, value):
+    if value == "number":
+        value = str(int(time.time()))
+
+    def signed(claims):
+        return jwt.encode({**claims, name: value}, idp.key, algorithm="RS256")
+
+    idp.raw_token = signed
+    async with mcp_server(provider(idp), unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert callback.query["error"] == "temporarily_unavailable"
+        assert "code" not in callback.query
+
+
+@pytest.mark.parametrize("length", [1, 255])
+async def test_valid_subject_and_fractional_dates(idp, unused_tcp_port, length):
+    now = time.time()
+    idp.claims = {"sub": "a" * length, "iat": now, "nbf": now, "exp": now + 300}
+    async with mcp_server(provider(idp), unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert "code" in callback.query
 
 
 async def test_single_audience_array_is_accepted(idp, unused_tcp_port):

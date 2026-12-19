@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import secrets
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeGuard
 
 try:
     import jwt
@@ -51,6 +52,11 @@ class Discovery:
     jwks: Mapping[str, Any] | None = None
     fetched_at: float = field(default=float("-inf"))
     attempted_at: float = field(default=float("-inf"))
+
+
+def numeric_date(value: object) -> TypeGuard[int | float]:
+    """A JWT date is a finite JSON number."""
+    return type(value) is int or (isinstance(value, float) and math.isfinite(value))
 
 
 async def no_profile(tokens: dict[str, Any], http: ClientSession) -> Identity:
@@ -242,14 +248,17 @@ class OIDC(OAuthProvider):
             or not secrets.compare_digest(received, nonce)
         ):
             raise UpstreamAuthError("The ID token nonce does not match.")
-        if not isinstance(claims["sub"], str) or not claims["sub"]:
-            raise UpstreamAuthError("The ID token has no subject.")
+        subject = claims["sub"]
+        if not isinstance(subject, str) or not subject.isascii() or not 1 <= len(subject) <= 255:
+            raise UpstreamAuthError("The ID token has no valid subject.")
+        for name in ("exp", "iat", "nbf"):
+            if name in claims and not numeric_date(claims[name]):
+                raise UpstreamAuthError("The ID token has an invalid time value.")
         if self.max_age is not None:
             auth_time = claims.get("auth_time")
             now = int(time.time())
             if (
-                not isinstance(auth_time, (int, float))
-                or isinstance(auth_time, bool)
+                not numeric_date(auth_time)
                 or not now - self.max_age - LEEWAY <= auth_time <= now + LEEWAY
             ):
                 raise UpstreamAuthError("The ID token has no valid authentication time.")
