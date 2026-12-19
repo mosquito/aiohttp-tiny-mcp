@@ -709,14 +709,11 @@ from aiohttp_tiny_mcp.oauth import Identity, OAuthClient, OAuthServer
 from aiohttp_tiny_mcp.oauth.oidc import OIDC
 
 
-def account(identity: Identity) -> Principal | None:
-    name = identity.claims.get("preferred_username")
-    if not isinstance(name, str) or not name:
-        return None
+def account(identity: Identity) -> Principal:
     return Principal(
-        subject=name,
+        subject=f"{identity.provider}:{identity.sub}",
         scopes=frozenset({"reports:read"}),
-        claims={"email": identity.claims.get("email")},
+        claims={"preferred_username": identity.claims.get("preferred_username")},
     )
 
 
@@ -767,6 +764,10 @@ keeps its own copy of the discovery document and the key set. These are public
 provider data, so processes and hosts do not need to share them.
 
 `Identity.sub` is the ID token `sub`, and `Identity.provider` is the issuer.
+Use both values to identify an account. Use `preferred_username` for display.
+It can change or belong to more than one account. If your application used
+the name as a key, verify each account mapping before you migrate stored data.
+
 `Identity.claims` holds all verified ID token claims. With `userinfo=True`, the
 provider also calls `userinfo_endpoint` with the provider access token. The
 userinfo `sub` must equal the ID token `sub`. The claims of both responses are

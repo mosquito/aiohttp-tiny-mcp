@@ -19,7 +19,13 @@ from jwt.algorithms import RSAAlgorithm
 from yarl import URL
 
 from aiohttp_tiny_mcp import Endpoint, Principal, Registry
-from aiohttp_tiny_mcp.oauth import OAuthClient, OAuthProvider, OAuthServer, UpstreamAuthError
+from aiohttp_tiny_mcp.oauth import (
+    Identity,
+    OAuthClient,
+    OAuthProvider,
+    OAuthServer,
+    UpstreamAuthError,
+)
 from aiohttp_tiny_mcp.oauth.oidc import OIDC, no_profile
 from aiohttp_tiny_mcp.oauth.server import challenge
 from tests.oauth.helpers import Nothing
@@ -136,9 +142,8 @@ def age(oidc, seconds):
 
 
 def account(identity):
-    """Name the account from preferred_username, as an application identity hook does."""
     return Principal(
-        subject=identity.claims["preferred_username"],
+        subject=f"{identity.provider}:{identity.sub}",
         scopes=frozenset({"read"}),
         claims=dict(identity.claims),
     )
@@ -232,7 +237,18 @@ async def call_who(client, token):
     return (await response.json())["result"]["content"][0]["text"]
 
 
-async def test_oidc_sign_in_names_the_account_from_a_claim(idp, unused_tcp_port):
+def test_account_key_uses_issuer_and_subject():
+    def key(issuer, sub, **claims):
+        return account(Identity(sub=sub, provider=issuer, claims=claims)).identity
+
+    original = key("https://one.example", "1", preferred_username="alice")
+    assert original == key("https://one.example", "1", preferred_username="bob")
+    assert original == key("https://one.example", "1")
+    assert original != key("https://one.example", "2", preferred_username="alice")
+    assert original != key("https://two.example", "1", preferred_username="alice")
+
+
+async def test_oidc_sign_in_uses_the_issuer_and_subject(idp, unused_tcp_port):
     seen = []
 
     def identity(found):
@@ -259,10 +275,11 @@ async def test_oidc_sign_in_names_the_account_from_a_claim(idp, unused_tcp_port)
         )
         assert response.status == 200, await response.text()
         token = (await response.json())["access_token"]
-        assert await call_who(client, token) == "alice"
+        assert await call_who(client, token) == f"{idp.issuer}:user-1"
 
         assert seen[0].sub == "user-1"
         assert seen[0].provider == idp.issuer
+        assert seen[0].claims["preferred_username"] == "alice"
         assert seen[0].claims["email"] == "alice@example.com"
         assert "groups" not in seen[0].claims
 
