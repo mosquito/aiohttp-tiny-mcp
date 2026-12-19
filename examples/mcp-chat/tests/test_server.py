@@ -88,6 +88,26 @@ async def test_chat_workflow(server: BaseTestServer, adapter: Any) -> None:
         await refused(bob, "post_message", channel="team", text="Cannot post")
 
 
+async def test_code_mode_uses_the_callers_inbox(server: BaseTestServer) -> None:
+    program = """
+import tools
+
+me = await tools.identity()
+page = await tools.inbox()
+{"user": me["user"], "ids": [m["id"] for m in page["messages"]]}
+"""
+    async with (
+        Client(endpoint(server), MODERN) as alice,
+        Client(endpoint(server, user="bob"), MODERN) as bob,
+        Client(endpoint(server, user="bob", org="other.com"), MODERN) as other,
+    ):
+        message = await call(alice, "send_dm", user="bob", text="Private message")
+        result = await call(bob, "code_mode", code=program)
+        assert result == {"user": "bob", "ids": [message["id"]]}
+        assert await call(alice, "code_mode", code=program) == {"user": "alice", "ids": []}
+        assert await call(other, "code_mode", code=program) == {"user": "bob", "ids": []}
+
+
 async def test_organizations_isolate_all_data(server: BaseTestServer) -> None:
     async with (
         Client(endpoint(server), MODERN) as first,
@@ -327,9 +347,9 @@ async def test_chat_resources_and_rules(server: BaseTestServer, adapter: Any) ->
         for word in ["general", "random", "tasks", "parent_id", "mark_read", "secrets"]:
             assert word in rules.text
         tools = {tool.name: tool for tool in await bob.list_tools()}
-        # The Tasks extension adds the tools that read a task.
-        assert TASK_TOOL_NAMES <= set(tools)
-        chat_tools = [tool for name, tool in tools.items() if name not in TASK_TOOL_NAMES]
+        extension_tools = TASK_TOOL_NAMES | {"code_mode"}
+        assert extension_tools <= set(tools)
+        chat_tools = [tool for name, tool in tools.items() if name not in extension_tools]
         assert len(chat_tools) == 15
         assert tools["inbox"].description.endswith(TASK_CHOICE_HINT)
         for tool in chat_tools:

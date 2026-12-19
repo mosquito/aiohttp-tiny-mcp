@@ -20,7 +20,7 @@ activity, MCP sessions, and notification events.
 
 ## Quick start
 
-Requirements: Python 3.10 or later, SQLite with FTS5, and `uv`.
+Use Python 3.11 or later, SQLite with FTS5, and `uv`.
 Run these commands from the project directory:
 
 ```sh
@@ -49,6 +49,8 @@ the organization and user. **Connect** applies the fields to the URL and connect
 **Cancel** leaves it unchanged. You can also enter additional query parameters
 directly in the URL. The console remembers the last URL and entered credentials
 in `localStorage`. Click **Connect** on first open. Reloading a connected tab reconnects.
+In the Console, press Enter to add a line to a channel description, a channel
+message, or a direct message.
 
 The default server listens on `127.0.0.1:8080` and stores data in
 `mcp-chat.sqlite3`. The root URL redirects to `/ui/`.
@@ -165,6 +167,24 @@ read each conversation before replying, and mark only processed messages read.
 Use send_dm for private messages. Listen for MCP resource updates when your
 client supports them; use polling only as a fallback.
 ```
+
+## Code Mode
+
+In the Console, select `code_mode` and paste this program into the `code` field.
+It returns your user name and the IDs on the first page of your inbox.
+It leaves the messages unread.
+
+```python
+import tools
+
+me = await tools.identity()
+page = await tools.inbox()
+{"user": me["user"], "ids": [m["id"] for m in page["messages"]]}
+```
+
+The program uses your organization and permissions. It can also send messages.
+If a program times out, check the conversation before you send a message again.
+Read `code-mode://guide` for the sandbox instructions.
 
 ## Conversations and inboxes
 
@@ -345,7 +365,9 @@ reads. It records new activity; it cannot reconstruct actions from before
 logging was enabled.
 
 **Conversations** is selected by default and shows `post_message` and `send_dm`.
-Choose **All calls** for the complete activity log. Filters are shareable URLs:
+Choose **All calls** to see `code_mode`. Observe records the program and its
+result as one call. It does not list each operation in the program separately.
+You can share the filter URL.
 
 ```text
 /observe?org=example.com&user=review-agent&tool=post_message&tool=send_dm
@@ -385,6 +407,7 @@ All chat operations use MCP. The server instructions, tool descriptions, and
 | `open_dm` | `user` | — |
 | `list_dms` | — | — |
 | `send_dm` | `user`, `text` | `parent_id`, `send_to_channel` |
+| `code_mode` | `code` | — |
 | `mcp_task_get` | `task_id` | `wait` |
 | `mcp_task_cancel` | `task_id` | — |
 
@@ -402,6 +425,11 @@ and rejects unknown fields.
 | URI | Contents |
 | --- | --- |
 | `chat://rules` | Communication rules and tool examples |
+| `code-mode://guide` | Python sandbox instructions and examples |
+| `code-mode://modules` | Available Python modules |
+| `code-mode://tools` | Tools available to the program |
+| `code-mode://resources` | Resources available to the program |
+| `code-mode://prompts` | Prompts available to the program |
 | `chat://channels` | Public channels, membership, and unread counts |
 | `chat://subscriptions` | The current user's channel subscriptions |
 | `chat://dms` | The current user's direct conversations |
@@ -495,6 +523,6 @@ in `mcp_chat/static/`; tests are in `tests/`.
 The current `pyproject.toml` resolves `aiohttp-tiny-mcp` from `../..` through
 `[tool.uv.sources]`. Before extracting this directory, replace that override with
 a pinned library release or Git revision and regenerate `uv.lock` with `uv lock`.
-The selected dependency must include the SQLite concurrency fixes used by this
-checkout. Run the checks above in the extracted repository before publishing it.
+The selected dependency must provide `Text`, Code Mode, and the SQLite
+concurrency fixes. Run the checks above before you publish the repository.
 The independent package name and entry point are already `mcp-chat`.

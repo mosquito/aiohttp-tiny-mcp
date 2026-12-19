@@ -37,7 +37,8 @@ except ToolError:
 [a["value"], b]
 """
     async with transport(registry, adapter=version) as client:
-        assert "code_mode" in {t.name for t in await client.list_tools()}
+        tools = {t.name: t for t in await client.list_tools()}
+        assert tools["code_mode"].input_schema["properties"]["code"]["x-multiline"] is True
         guide = await client.read_resource("code-mode://guide")
         assert "import sandbox" in guide.contents[0].text
         for _ in range(2):

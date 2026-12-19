@@ -7,7 +7,7 @@ from typing import Any, ClassVar, TypeVar
 
 from pydantic import BaseModel, ConfigDict, PositiveFloat, PositiveInt
 
-from aiohttp_tiny_mcp import CallToolResult, Exchange, Extension, Hint, Registry, TextContent
+from aiohttp_tiny_mcp import CallToolResult, Exchange, Extension, Hint, Registry, Text, TextContent
 
 from .bindings import Bindings
 from .functions import RESERVED, Function, Modules, check_name
@@ -51,7 +51,7 @@ class Limits(BaseModel):
 
 
 class Program(BaseModel):
-    code: str
+    code: Text
 
 
 def selected(names: Set[str] | None) -> frozenset[str] | None:

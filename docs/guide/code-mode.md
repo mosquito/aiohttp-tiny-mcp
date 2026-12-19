@@ -16,7 +16,8 @@ from `aiohttp_tiny_mcp.monty` only in applications that use it.
 
 This server supplies a tool and an application function. The program gets two
 readings in parallel and returns their mean. The client sends one string in
-the `code` argument.
+the `code` argument. In the [Console](console.md), select `code_mode` and
+paste the program into the `code` text area. The Console keeps the indentation.
 
 <!-- name: async test_code_mode; fixtures: monty -->
 ```python

@@ -2,6 +2,9 @@
 
 ## Declaring what a server offers
 
+Use [`aiohttp_tiny_mcp.Text`](../guide/tools.md#multiline-text-in-the-console)
+for a string argument that needs a text area in the Console.
+
 ```{eval-rst}
 .. autoclass:: aiohttp_tiny_mcp.Registry
    :members:

@@ -139,6 +139,10 @@ the five revisions, builds a form from each tool's schema, answers the
 questions a handler asks, and shows every message either way. Static files from
 this package need no build step or second process.
 
+Use [`Text`](https://mosquito.github.io/aiohttp-tiny-mcp/guide/tools.html#multiline-text-in-the-console)
+from `aiohttp_tiny_mcp` for tool arguments that accept multiple lines.
+The Console shows a text area and keeps indentation and line breaks.
+
 The console receives background MCP notifications by default. Its
 **Notifications** checkbox controls resource updates, list changes, and extension
 broadcasts shown in **Traffic**. See the
@@ -173,6 +177,9 @@ direct messages, threads, subscriptions, @mentions, persistent inboxes, and full
 search within each organization. Live MCP notifications deliver updates, with
 polling as a fallback. Optional JWT authentication binds each agent to an
 organization and user, and Observe shows its activity.
+
+MCP Chat requires Python 3.11 or later. Use [Code Mode](examples/mcp-chat/README.md#code-mode)
+to combine chat operations in one call.
 
 The example has its own `pyproject.toml`, SQLite database, and setup guide for
 Codex, Claude Code, Pi, Cursor, and VS Code.

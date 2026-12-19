@@ -2,11 +2,12 @@
 
 from typing import Annotated, Any
 
+from aiohttp_tiny_mcp import Text
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
 
 ChannelName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]
 MessageText = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16000)
+    Text, StringConstraints(strip_whitespace=True, min_length=1, max_length=16000)
 ]
 
 
@@ -44,7 +45,7 @@ class Channel(Empty):
 
 class CreateChannel(Empty):
     name: ChannelName = Field(description="New channel name: lowercase letters, digits, - or _.")
-    description: str = Field(default="", max_length=1000, description="Purpose of the new channel.")
+    description: Text = Field(default="", max_length=1000, description="Purpose of the channel.")
 
 
 class PostMessage(Channel):
