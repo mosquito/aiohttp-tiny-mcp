@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, PositiveFloat, PositiveInt
 
 from aiohttp_tiny_mcp import CallToolResult, Exchange, Extension, Hint, Registry, TextContent
 
+from .bindings import Bindings
 from .runtime import TIMEOUT, Runtime, bounded_json, monty
 
 __all__ = ["CodeMode"]
@@ -103,10 +104,12 @@ class CodeMode(Extension):
         limits = self.limits
         if len(args.code.encode()) > limits.max_code_bytes:
             return CallToolResult.failure(f"Code exceeds {limits.max_code_bytes} bytes.")
-        modules = {"sandbox": monty.ExternalModule({"budget": limits.budget})}
+        modules = Bindings(self, ex).modules()
         try:
             async with runtime.session(limits=limits.interpreter(), modules=modules) as session:
-                value = await session.feed_run(args.code, print_callback=lambda *_: None)
+                value = await session.feed_run(
+                    args.code, inputs={"ToolError": RuntimeError}, print_callback=lambda *_: None
+                )
             text = bounded_json(value, limits.max_output_bytes, "Output")
             return CallToolResult(content=[TextContent(text=text)], structured_content=value)
         except TimeoutError:

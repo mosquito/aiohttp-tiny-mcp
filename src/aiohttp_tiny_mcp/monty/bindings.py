@@ -1,0 +1,96 @@
+"""Host functions for one sandbox program."""
+
+from __future__ import annotations
+
+import asyncio
+import keyword
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel
+
+from aiohttp_tiny_mcp import CallToolResult, Exchange, TextContent
+from aiohttp_tiny_mcp.protocol.models import CallToolParams
+
+from .dispatch import Operations
+from .runtime import bounded_json, monty
+
+if TYPE_CHECKING:
+    from . import CodeMode
+
+
+def tool_value(result: BaseModel) -> Any:
+    if not isinstance(result, CallToolResult):
+        return result.model_dump(mode="json", by_alias=True, exclude_none=True)
+    if result.is_error:
+        message = next(
+            (b.text for b in result.content if isinstance(b, TextContent)), "Tool failed."
+        )
+        raise RuntimeError(message[:512])
+    if result.structured_content is not None:
+        return result.structured_content
+    if len(result.content) == 1:
+        block = result.content[0]
+        return block.text if isinstance(block, TextContent) else block.wire()
+    return [block.wire() for block in result.content]
+
+
+class Bindings:
+    def __init__(self, mode: CodeMode, parent: Exchange) -> None:
+        self.mode = mode
+        self.ops = Operations(parent)
+        self.remaining = mode.limits.max_calls
+        self.slots = asyncio.Semaphore(mode.limits.concurrency)
+        self.tools = {
+            name: spec
+            for name, spec in self.ops.tools().items()
+            if mode.tool_names is None or name in mode.tool_names
+        }
+
+    async def run(self, arguments: Any, invoke: Callable[[], Awaitable[Any]]) -> Any:
+        if not self.remaining:
+            raise RuntimeError("The program reached its call limit.")
+        self.remaining -= 1
+        limits = self.mode.limits
+        try:
+            bounded_json(arguments, limits.max_argument_bytes, "Arguments")
+            async with self.slots:
+                result = await invoke()
+            bounded_json(result, limits.max_result_bytes, "Result")
+            return result
+        except (RuntimeError, ValueError) as exc:
+            raise RuntimeError(str(exc)[:512]) from None
+        except Exception:
+            raise RuntimeError("The operation failed.") from None
+
+    async def call(self, *args: Any, **kwargs: Any) -> Any:
+        if len(args) != 1 or not isinstance(args[0], str):
+            raise RuntimeError("Use tools.call(name, **kwargs).")
+        name = args[0]
+        if name not in self.tools:
+            raise RuntimeError("Tool unavailable.")
+
+        async def invoke() -> Any:
+            return tool_value(await self.ops.invoke(CallToolParams(name=name, arguments=kwargs)))
+
+        return await self.run(kwargs, invoke)
+
+    def bind(self, name: str) -> Callable[..., Awaitable[Any]]:
+        async def call(*args: Any, **kwargs: Any) -> Any:
+            if args:
+                raise RuntimeError("Pass tool arguments by name.")
+            return await self.call(name, **kwargs)
+
+        return call
+
+    def modules(self) -> dict[str, monty.ExternalModule]:
+        tools = {
+            name: self.bind(name)
+            for name in self.tools
+            if name.isidentifier() and not keyword.iskeyword(name) and not name.startswith("__")
+        }
+        tools["call"] = self.call
+        return {
+            "tools": monty.ExternalModule(tools),
+            "sandbox": monty.ExternalModule({"budget": self.mode.limits.budget}),
+        }
