@@ -38,6 +38,7 @@ Repository = "https://github.com/mosquito/aiohttp-tiny-mcp"
 Issues = "https://github.com/mosquito/aiohttp-tiny-mcp/issues"
 
 [project.optional-dependencies]
+monty = ["pydantic-monty==1.7.0; python_version >= '3.11'"]
 jwt = ["PyJWT[crypto]>=2.13"]
 skills = ["PyYAML>=6"]
 # A hub and a session store on one SQLite file: aiohttp_tiny_mcp.storage.sqlite.

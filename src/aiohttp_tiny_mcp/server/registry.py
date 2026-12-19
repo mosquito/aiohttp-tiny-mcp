@@ -62,6 +62,7 @@ class Registry:
         icons: Sequence[Icon | Icons] | None = None,
         website_url: str | None = None,
         middlewares: Sequence[Middleware] = (),
+        extensions: Iterable[Extension] = (),
     ) -> None:
         self.info = Implementation(
             name=name, version=version, icons=expand_icons(icons), website_url=website_url
@@ -94,6 +95,8 @@ class Registry:
         self.extensions: dict[str, ExtensionSpec] = {}
         #: The task records, set when the Tasks extension is installed.
         self.task_records: TaskRecords | None = None
+        for extension in extensions:
+            self.extension(extension)
 
     @property
     def auth(self) -> Authentication | tuple[Authentication, ...] | None:
