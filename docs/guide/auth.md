@@ -799,10 +799,11 @@ Register a confidential client at the provider with these settings:
 - Scopes that include `openid`, plus the scopes that supply the claims your
   `identity` hook reads.
 - An asymmetric ID token signing algorithm, for example `RS256` or `ES256`.
-- Client authentication with a client secret. The provider uses
-  `client_secret_basic` when `token_endpoint_auth_methods_supported` contains it
-  or is absent, and `client_secret_post` otherwise. Discovery fails when the
-  provider supports neither method.
+- Client authentication with a client secret. Set `token_endpoint_auth_method`
+  to the registered method, `client_secret_basic` or `client_secret_post`.
+  Discovery fails if the provider does not support that method. If you omit
+  the setting, the client prefers Basic and uses POST if only POST is available.
+  An omitted list of methods in discovery indicates Basic support.
 
 Some providers put profile claims such as `preferred_username` or `email` only
 in the userinfo response, not in the ID token. For such a provider, set

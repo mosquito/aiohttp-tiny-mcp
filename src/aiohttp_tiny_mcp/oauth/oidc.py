@@ -89,6 +89,7 @@ class OIDC(OAuthProvider):
         userinfo: bool = False,
         metadata_url: str = "",
         name: str = "OpenID Connect",
+        token_endpoint_auth_method: str | None = None,
         extra_authorize_params: Mapping[str, str] | None = None,
     ) -> None:
         if checked_url(issuer).query_string:
@@ -106,6 +107,11 @@ class OIDC(OAuthProvider):
             self.max_age = int(age)
         metadata_url = metadata_url or issuer.rstrip("/") + "/.well-known/openid-configuration"
         checked_url(metadata_url, query=True)
+        self.auto_auth_method = token_endpoint_auth_method is None
+        if token_endpoint_auth_method is None:
+            token_endpoint_auth_method = "client_secret_post"
+        elif not client_secret:
+            raise ValueError("the selected authentication method requires a client secret")
         # The issuer is a placeholder until discovery supplies the real endpoints.
         super().__init__(
             name=name,
@@ -115,6 +121,7 @@ class OIDC(OAuthProvider):
             scopes=tuple(scopes),
             profile=no_profile,
             client_secret=client_secret,
+            token_endpoint_auth_method=token_endpoint_auth_method,
             extra_authorize_params=params,
         )
         self.issuer = issuer
@@ -159,12 +166,14 @@ class OIDC(OAuthProvider):
             methods = data.get("token_endpoint_auth_methods_supported", ["client_secret_basic"])
             if not isinstance(supported, list) or not isinstance(methods, list):
                 raise TypeError("the discovery document lists must be JSON arrays")
-            method = next(
-                (name for name in ("client_secret_basic", "client_secret_post") if name in methods),
-                None,
+            choices = (
+                ("client_secret_basic", "client_secret_post")
+                if self.auto_auth_method
+                else (self.token_endpoint_auth_method,)
             )
+            method = next((name for name in choices if name in methods), None)
             if self.client_secret and method is None:
-                raise ValueError("the provider supports no client secret method")
+                raise ValueError("the provider has no compatible client authentication method")
             endpoints = OAuthProvider(
                 name=self.name,
                 authorize_url=data["authorization_endpoint"],

@@ -640,6 +640,40 @@ async def test_client_secret_method_comes_from_discovery(idp, unused_tcp_port, m
         assert idp.client_auth == [expected]
 
 
+@pytest.mark.parametrize("method", ["client_secret_basic", "client_secret_post"])
+async def test_registered_client_method_controls_the_request(idp, unused_tcp_port, method):
+    idp.discovery = {
+        "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"]
+    }
+    oidc = provider(idp, token_endpoint_auth_method=method)
+    async with mcp_server(oidc, unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert "code" in callback.query
+        assert idp.client_auth == [method]
+
+
+async def test_registered_post_requires_provider_support(idp, unused_tcp_port):
+    oidc = provider(idp, token_endpoint_auth_method="client_secret_post")
+    async with mcp_server(oidc, unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert callback.query["error"] == "temporarily_unavailable"
+        assert not idp.token_queries
+
+
+def test_invalid_registered_client_method(idp):
+    with pytest.raises(ValueError):
+        provider(idp, token_endpoint_auth_method="unknown")
+    with pytest.raises(ValueError):
+        OIDC(idp.issuer, CLIENT_ID, token_endpoint_auth_method="client_secret_basic")
+
+
+async def test_public_client_can_discover_without_a_secret(idp):
+    idp.discovery = {"token_endpoint_auth_methods_supported": ["none"]}
+    async with ClientSession() as http:
+        found = await OIDC(idp.issuer, CLIENT_ID).discover(http)
+        assert not found.endpoints.client_secret
+
+
 async def test_basic_client_authentication_encodes_credentials():
     seen = []
 
