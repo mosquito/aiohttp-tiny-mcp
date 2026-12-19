@@ -20,7 +20,10 @@ class Reading(BaseModel):
 
 
 async def test_guide_from_tool_and_resource():
-    registry = Registry("test", "1", extensions=[CodeMode(resources=set())])
+    class Sensors(CodeMode):
+        GUIDE = CodeMode.GUIDE + "\nUse the north and south sensors.\n"
+
+    registry = Registry("test", "1", extensions=[Sensors(resources=set())])
 
     @registry.tool
     async def read(args: Reading):
@@ -36,7 +39,7 @@ async def test_guide_from_tool_and_resource():
             assert code in tool.description
             result = await client.call_tool(tool.name, {"code": code})
             guide = (await client.read_resource("code-mode://guide")).contents[0].text
-            assert result.structured_content == guide
+            assert result.structured_content == guide == Sensors.GUIDE
 
             discover, combine = re.findall(r"```python\n(.*?)```", guide, re.DOTALL)
             catalogue = await client.call_tool(tool.name, {"code": discover})

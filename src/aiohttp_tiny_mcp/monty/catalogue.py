@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
-from .guide import GUIDE
 from .runtime import bounded_json
 from .stdlib import STANDARD_MODULES
 
@@ -139,7 +138,7 @@ class Catalogue:
             return call
 
         functions = {
-            "guide": lambda: GUIDE,
+            "guide": lambda: self.bindings.mode.GUIDE,
             "modules": lambda: self.names("modules"),
             "tools": lambda: self.names("tools"),
             "resources": lambda: self.names("resources"),

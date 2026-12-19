@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Set
-from typing import Any, TypeVar
+from typing import Any, ClassVar, TypeVar
 
 from pydantic import BaseModel, ConfigDict, PositiveFloat, PositiveInt
 
@@ -11,6 +11,7 @@ from aiohttp_tiny_mcp import CallToolResult, Exchange, Extension, Hint, Registry
 
 from .bindings import Bindings
 from .functions import RESERVED, Function, Modules, check_name
+from .guide import DEFAULT_GUIDE
 from .resources import publish
 from .runtime import TIMEOUT, Runtime, bounded_json, monty
 
@@ -69,6 +70,8 @@ class CodeMode(Extension):
     memory or a host callback. One long operation can finish after the timer.
     A timeout does not undo changes or stop a synchronous host function.
     """
+
+    GUIDE: ClassVar[str] = DEFAULT_GUIDE
 
     def __init__(
         self,

@@ -10,7 +10,6 @@ from aiohttp_tiny_mcp import Exchange, Icons
 
 from .bindings import Bindings
 from .catalogue import Catalogue
-from .guide import GUIDE
 
 if TYPE_CHECKING:
     from . import CodeMode
@@ -26,7 +25,7 @@ def publish(mode: CodeMode) -> None:
     )
     async def guide(args: Empty) -> str:
         """Learn how to run Python and combine permitted operations."""
-        return GUIDE
+        return mode.GUIDE
 
     def reader(group: str):
         async def read(args: Empty, ex: Exchange):

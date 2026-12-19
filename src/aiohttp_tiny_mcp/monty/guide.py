@@ -1,4 +1,4 @@
-GUIDE = """# Code Mode
+DEFAULT_GUIDE = """# Code Mode
 
 Pass a Python program as the `code` string of `code_mode`. Monty runs a subset
 of Python in a separate worker. Each call starts a fresh session. Use the

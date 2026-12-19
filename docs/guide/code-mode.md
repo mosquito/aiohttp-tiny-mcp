@@ -84,6 +84,9 @@ A client can also read `code-mode://guide`, `code-mode://modules`,
 The guide is Markdown. If your client can only call tools, run
 `import sandbox; sandbox.guide()` in `code_mode` to get the same guide.
 The other resources contain JSON for the current caller.
+To add instructions for your server, set `GUIDE = CodeMode.GUIDE + extra_text`
+in a subclass of `CodeMode`. Both interfaces use this text. Keep it safe for
+all callers.
 
 | Import | Example | Result |
 | --- | --- | --- |
