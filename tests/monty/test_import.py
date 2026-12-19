@@ -14,7 +14,9 @@ def test_import_error_names_the_missing_dependency(tmp_path):
         )
         assert result.returncode != 0
         message = result.stderr.splitlines()[-1]
-        if missing == "pydantic_monty":
+        if missing == "pydantic_monty" and sys.version_info < (3, 11):
+            assert message == "ImportError: aiohttp-tiny-mcp[monty] requires Python 3.11 or later."
+        elif missing == "pydantic_monty":
             assert "aiohttp-tiny-mcp[monty]" in message
         else:
             assert message == "ModuleNotFoundError: missing pydantic_monty_client"

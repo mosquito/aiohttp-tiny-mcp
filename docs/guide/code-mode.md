@@ -7,7 +7,7 @@ Install the optional interpreter on Python 3.11 or later.
 $ pip install 'aiohttp-tiny-mcp[monty]'
 ```
 
-The base package works on Python 3.10 without Monty. Import `CodeMode`
+Python 3.10 supports the base package without Code Mode. Import `CodeMode`
 from `aiohttp_tiny_mcp.monty` only in applications that use it.
 
 ## Run a program

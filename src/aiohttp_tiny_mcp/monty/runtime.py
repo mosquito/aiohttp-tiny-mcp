@@ -14,6 +14,8 @@ try:
 except ModuleNotFoundError as exc:
     if exc.name != "pydantic_monty":
         raise
+    if sys.version_info < (3, 11):
+        raise ImportError("aiohttp-tiny-mcp[monty] requires Python 3.11 or later.") from exc
     raise ImportError("Install aiohttp-tiny-mcp[monty] on Python 3.11 or later.") from exc
 
 
