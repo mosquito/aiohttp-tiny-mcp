@@ -740,9 +740,9 @@ oauth.setup(app)
 Register `https://mcp.example.com/oauth/callback` as the redirect URI at the
 provider. The provider is created without network access. The first sign-in
 fetches `/.well-known/openid-configuration` below the issuer and keeps the
-document. If the provider is unavailable, the application still starts. The MCP
-client then receives `temporarily_unavailable`, and the next sign-in tries
-discovery again.
+document. Concurrent sign-ins on the same provider instance share the request.
+If discovery fails, each waiting client receives `temporarily_unavailable`.
+The next sign-in tries discovery again.
 
 The provider always verifies the ID token:
 

@@ -49,6 +49,8 @@ async def idp():
         raw_token=None,
         id_token=True,
         discovery={},
+        discovery_started=asyncio.Event(),
+        discovery_gate=None,
         userinfo={"sub": "user-1", "preferred_username": "alice-info", "groups": ["dev"]},
         codes={},
         fetches=Counter(),
@@ -60,6 +62,9 @@ async def idp():
 
     async def discovery(request):
         state.fetches["discovery"] += 1
+        state.discovery_started.set()
+        if state.discovery_gate is not None:
+            await state.discovery_gate.wait()
         return web.json_response(
             {
                 "issuer": state.issuer,
@@ -709,6 +714,48 @@ async def test_a_key_replaced_without_a_new_kid_is_fetched_again(idp, kid):
         with pytest.raises(UpstreamAuthError):
             await oidc.verify_id_token(http, id_token(idp, "n", kid=kid), nonce="n")
         assert idp.fetches["jwks"] == 2
+
+
+@pytest.mark.parametrize("cancel_first", [False, True])
+async def test_concurrent_discovery_shares_failure_and_retries(idp, cancel_first):
+    oidc = provider(idp)
+    idp.discovery_gate = asyncio.Event()
+    idp.discovery = {"issuer": "https://other.example"}
+    async with ClientSession() as http:
+        calls = [asyncio.create_task(oidc.discover(http)) for _ in range(5)]
+        await idp.discovery_started.wait()
+        if cancel_first:
+            first = calls.pop(0)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+        idp.discovery_gate.set()
+        results = await asyncio.gather(*calls, return_exceptions=True)
+        assert all(isinstance(result, UpstreamAuthError) for result in results)
+        assert idp.fetches["discovery"] == 1
+
+        idp.discovery = {}
+        found = await oidc.discover(http)
+        assert await oidc.discover(http) is found
+        assert idp.fetches["discovery"] == 2
+        assert await provider(idp).discover(http) is not found
+        assert idp.fetches["discovery"] == 3
+
+
+async def test_last_discovery_waiter_stops_the_request(idp):
+    oidc = provider(idp)
+    idp.discovery_gate = asyncio.Event()
+    async with ClientSession() as http:
+        call = asyncio.create_task(oidc.discover(http))
+        await idp.discovery_started.wait()
+        pending = oidc.pending_discovery
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        assert pending.done()
+        idp.discovery_gate.set()
+        await oidc.discover(http)
+        assert idp.fetches["discovery"] == 2
 
 
 async def test_concurrent_sign_ins_fetch_discovery_and_keys_once(idp):

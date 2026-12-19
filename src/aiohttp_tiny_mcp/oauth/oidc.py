@@ -121,17 +121,31 @@ class OIDC(OAuthProvider):
         self.userinfo = userinfo
         self.metadata_url = metadata_url
         self.discovery = None
-        # Concurrent sign-ins wait here, so one request fetches the document or the JWKS.
+        self.pending_discovery: asyncio.Task[Discovery] | None = None
+        self.discovery_waiters = 0
         self.fetching = asyncio.Lock()
 
     async def discover(self, http: ClientSession) -> Discovery:
         """Fetch the discovery document once. A failure is not kept, so the next call retries."""
         if self.discovery is not None:
             return self.discovery
-        async with self.fetching:
-            if self.discovery is None:
-                self.discovery = await self.fetch_discovery(http)
+        if self.pending_discovery is None:
+            self.pending_discovery = asyncio.create_task(self.fetch_discovery(http))
+        task = self.pending_discovery
+        self.discovery_waiters += 1
+        try:
+            self.discovery = await asyncio.shield(task)
             return self.discovery
+        finally:
+            if self.pending_discovery is task:
+                self.discovery_waiters -= 1
+                if task.done():
+                    self.discovery_waiters = 0
+                    self.pending_discovery = None
+                elif not self.discovery_waiters:
+                    self.pending_discovery = None
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
 
     async def fetch_discovery(self, http: ClientSession) -> Discovery:
         data = await provider_json(
