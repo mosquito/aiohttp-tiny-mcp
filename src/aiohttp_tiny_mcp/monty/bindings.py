@@ -52,6 +52,8 @@ class Bindings:
             for name, spec in self.ops.tools().items()
             if mode.tool_names is None or name in mode.tool_names
         }
+        self.tool_functions = {key: self.bind(key) for key in self.tools if attribute(key)}
+        self.tool_functions["call"] = self.call
 
     async def run(self, arguments: Any, invoke: Callable[[], Awaitable[Any]]) -> Any:
         if not self.remaining:
@@ -168,11 +170,20 @@ class Bindings:
             raise RuntimeError("Invalid log level.")
         await self.run([level, data], lambda: self.ops.parent.log(level, data))
 
+    def handle_os(self, *, name: str, args: tuple[Any, ...], **kwargs: Any) -> Any:
+        if name != "Path.read_text" or str(args[0]) != "/tools.py":
+            return monty.NOT_HANDLED
+        # Monty starts external calls immediately. A sandbox coroutine waits for await.
+        return "".join(
+            f"async def {key}(*args, **kwargs):\n"
+            "    import _tools\n"
+            f"    return await _tools.{key}(*args, **kwargs)\n"
+            for key in self.tool_functions
+        )
+
     def modules(self) -> dict[str, monty.ExternalModule]:
-        tools = {name: self.bind(name) for name in self.tools if attribute(name)}
-        tools["call"] = self.call
         return {
-            "tools": monty.ExternalModule(tools),
+            "_tools": monty.ExternalModule(self.tool_functions),
             "resources": monty.ExternalModule({"read": self.read}),
             "prompts": monty.ExternalModule({"get": self.get}),
             "sandbox": monty.ExternalModule(

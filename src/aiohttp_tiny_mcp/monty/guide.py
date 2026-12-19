@@ -42,6 +42,7 @@ rows = await asyncio.gather(tools.read(sensor="north"), tools.read(sensor="south
 
 Use `await` at the top level. Run independent reads with `asyncio.gather`.
 For dependent calls, await the first result and pass it to the next call.
+Use positional arguments for `asyncio.gather`. It has no `return_exceptions` option.
 
 - Pass tool arguments by name. Use `await tools.call("find-item", key="a")`
   for exact names. A tool returns structured data if available, a string

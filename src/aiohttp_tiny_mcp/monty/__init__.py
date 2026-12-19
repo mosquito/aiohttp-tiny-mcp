@@ -157,6 +157,8 @@ class CodeMode(Extension):
                 try:
                     value = await session.feed_run(
                         args.code,
+                        cwd="/",
+                        os=bindings.handle_os,
                         inputs={"ToolError": RuntimeError},
                         print_callback=lambda *_: None,
                     )

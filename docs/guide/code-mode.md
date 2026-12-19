@@ -95,6 +95,10 @@ all callers.
 | `resources` | `await resources.read("data://item/a")` | An object with `contents`, including URIs, text or blobs and MIME types |
 | `prompts` | `await prompts.get("summary", topic="a")` | An object with `messages`, including roles and content |
 
+Use `await` to run a tool call or pass it to `await asyncio.gather(...)`.
+Creating the coroutine alone does not run the tool. Monty does not support
+the `return_exceptions` argument of `gather`.
+
 A tool with one text block returns a string. One binary block returns a typed
 object. Multiple blocks return a list of typed objects. Catch `ToolError` to
 handle a failed operation inside a program. This name is an alias for

@@ -66,6 +66,35 @@ async def test_filters(run_code, names):
         assert "unavailable" in error or "AttributeError" in error
 
 
+async def test_only_awaited_calls_run(run_code):
+    registry = Registry("test", "1", extensions=[CodeMode()])
+    writes = []
+
+    @registry.tool
+    async def write(args: Data):
+        writes.append(args.name)
+        return args.name
+
+    result = await run_code(
+        registry,
+        """
+import tools
+unused = tools.write(name="unused")
+pending = tools.call("write", name="first")
+second = await tools.write(name="second")
+await pending
+""",
+    )
+    assert result == "first"
+    assert writes == ["second", "first"]
+    await run_code(
+        registry,
+        "import asyncio, tools\nawait asyncio.gather(tools.write(), return_exceptions=True)",
+        error=True,
+    )
+    assert writes == ["second", "first"]
+
+
 async def test_concurrency_and_call_limit(run_code):
     mode = CodeMode(concurrency=8, max_calls=32)
     registry = Registry("test", "1", extensions=[mode])
