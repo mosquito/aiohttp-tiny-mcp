@@ -28,6 +28,22 @@ async def test_program():
         assert "usage" not in before
 
 
+async def test_large_call_budget(run_code):
+    registry = Registry("test", "1", extensions=[CodeMode(max_calls=10_000)])
+    budget = await run_code(
+        registry,
+        """
+import sandbox
+limits = sandbox.budget()
+for _ in range(limits["max_calls"] - 1):
+    sandbox.tools()
+limits
+""",
+    )
+    assert budget["max_calls"] == 10_000
+    assert budget["max_suspensions"] == 30_000
+
+
 @pytest.mark.parametrize("code", ["{1: 'a', '1': 'b'}", "[{None: 1}]", "{'x': {2.5: 1}}"])
 async def test_json_keys_must_be_strings(run_code, code):
     registry = Registry("test", "1", extensions=[CodeMode()])

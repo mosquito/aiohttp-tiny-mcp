@@ -24,6 +24,7 @@ class Limits(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True, allow_inf_nan=False)
     max_processes: PositiveInt
     max_calls: PositiveInt
+    max_suspensions: PositiveInt | None
     concurrency: PositiveInt
     timeout: PositiveFloat
     memory_limit: PositiveInt
@@ -34,11 +35,12 @@ class Limits(BaseModel):
 
     def interpreter(self) -> monty.ResourceLimits:
         return {
-            "max_feed_duration_secs": min(2.0, self.timeout),
+            "max_feed_duration_secs": self.timeout,
             "max_total_sleep_secs": 0.0,
             "max_memory": self.memory_limit,
             "max_recursion_depth": 128,
-            "max_suspensions": 1024,
+            # Allow for host calls, future resolutions and name lookups.
+            "max_suspensions": self.max_suspensions or max(1024, 3 * self.max_calls),
         }
 
     def budget(self) -> dict[str, int | float]:
@@ -80,10 +82,11 @@ class CodeMode(Extension):
         resources: Set[str] | None = None,
         prompts: Set[str] | None = None,
         modules: Modules | None = None,
-        max_processes: int = 2,
+        max_processes: int = 32,
         max_calls: int = 32,
+        max_suspensions: int | None = None,
         concurrency: int = 8,
-        timeout: float = 10.0,
+        timeout: float = 30.0,
         memory_limit: int = 32 * 1024 * 1024,
         max_code_bytes: int = 64 * 1024,
         max_argument_bytes: int = 256 * 1024,
@@ -102,6 +105,7 @@ class CodeMode(Extension):
         self.limits = Limits(
             max_processes=max_processes,
             max_calls=max_calls,
+            max_suspensions=max_suspensions,
             concurrency=concurrency,
             timeout=timeout,
             memory_limit=memory_limit,

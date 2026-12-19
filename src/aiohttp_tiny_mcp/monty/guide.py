@@ -64,6 +64,8 @@ processes or the network. Operations use your permissions. You cannot call
 
 `sandbox.budget()` gives configured limits. Each call to `sandbox`, `tools`,
 `resources`, `prompts` or an application function counts toward `max_calls`.
+Read data once and loop over its fields locally to save calls. Host calls
+and events such as future resolutions count toward `max_suspensions`.
 Check `concurrency` and the byte limits. Return only the data you need.
 Positive sleep durations are disabled.
 The timeout includes queue time and host calls. The memory limit covers
