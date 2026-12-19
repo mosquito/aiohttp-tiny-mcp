@@ -749,8 +749,9 @@ The provider always verifies the ID token:
 - The signature must match a key from `jwks_uri`. Only the asymmetric algorithms
   in `id_token_signing_alg_values_supported` are accepted; without this field,
   only `RS256`. Unsigned tokens and HMAC algorithms are refused.
-- `iss` must equal the configured issuer, and `aud` must contain the client ID.
-  When `aud` has several values, or `azp` is present, `azp` must equal the client ID.
+- `iss` must equal the configured issuer. The client ID must be the only
+  audience in `aud`. The provider rejects tokens with additional audiences
+  even when `azp` matches. If present, `azp` must equal the client ID.
 - `exp` and `iat` are required and are checked with 60 seconds of leeway.
 - `nonce` must equal the value that the server sent for this sign-in.
 - `sub` must be a non-empty string.

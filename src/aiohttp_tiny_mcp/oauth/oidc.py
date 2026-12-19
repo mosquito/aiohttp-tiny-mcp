@@ -221,6 +221,8 @@ class OIDC(OAuthProvider):
             http, discovery, token, kid if isinstance(kid, str) else None, algorithm
         )
         audience = claims["aud"]
+        if isinstance(audience, list) and any(value != self.client_id for value in audience):
+            raise UpstreamAuthError("The ID token has an untrusted audience.")
         several = isinstance(audience, list) and len(audience) > 1
         if (several or "azp" in claims) and claims.get("azp") != self.client_id:
             raise UpstreamAuthError("The ID token was issued to another client.")

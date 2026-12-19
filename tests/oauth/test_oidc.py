@@ -374,6 +374,11 @@ def list_algorithm(claims):
     [
         pytest.param({"claims": {"iss": "https://other.example"}}, id="issuer"),
         pytest.param({"claims": {"aud": "another-client"}}, id="audience"),
+        pytest.param({"claims": {"aud": None}}, id="missing-audience"),
+        pytest.param({"claims": {"aud": []}}, id="empty-audience"),
+        pytest.param({"claims": {"aud": [CLIENT_ID, 1], "azp": CLIENT_ID}}, id="bad-audience"),
+        pytest.param({"claims": {"aud": [CLIENT_ID, "other"], "azp": CLIENT_ID}}, id="extra-last"),
+        pytest.param({"claims": {"aud": ["other", CLIENT_ID], "azp": CLIENT_ID}}, id="extra-first"),
         pytest.param({"claims": {"aud": [CLIENT_ID, "another"]}}, id="audiences-without-azp"),
         pytest.param(
             {"claims": {"aud": [CLIENT_ID, "another"], "azp": "another"}}, id="foreign-azp"
@@ -407,6 +412,13 @@ async def test_invalid_id_tokens_are_refused(idp, unused_tcp_port, change):
         assert not any("/code/" in key for key in server.store.records)
         # The provider answered, so the refusal comes from the ID token checks.
         assert idp.fetches["token"] == 1
+
+
+async def test_single_audience_array_is_accepted(idp, unused_tcp_port):
+    idp.claims = {"aud": [CLIENT_ID], "azp": CLIENT_ID}
+    async with mcp_server(provider(idp), unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert "code" in callback.query
 
 
 async def test_expiry_within_leeway_is_accepted(idp, unused_tcp_port):
