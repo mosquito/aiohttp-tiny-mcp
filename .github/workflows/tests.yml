@@ -1,10 +1,8 @@
 name: tests
 
-# A tag push repeats the run of the branch it points at and publishes nothing,
-# so only branches start this workflow.
 on:
   push:
-    branches: ["**"]
+    branches: [master]
   pull_request:
 
 # The log is read by people; the tools only colour a terminal unless told.
