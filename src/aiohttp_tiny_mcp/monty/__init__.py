@@ -8,12 +8,7 @@ from pydantic import BaseModel, ConfigDict, PositiveFloat, PositiveInt
 
 from aiohttp_tiny_mcp import CallToolResult, Exchange, Extension, Hint, Registry
 
-try:
-    from pydantic_monty import AsyncMonty  # noqa: F401
-except ModuleNotFoundError as exc:
-    if exc.name != "pydantic_monty":
-        raise
-    raise ImportError("Install aiohttp-tiny-mcp[monty] on Python 3.11 or later.") from exc
+from .runtime import Runtime
 
 __all__ = ["CodeMode"]
 
@@ -84,6 +79,7 @@ class CodeMode(Extension):
 
     def attach(self, registry: Registry) -> None:
         registry.tool(self.code_mode, annotations=Hint.DESTRUCTIVE | ~Hint.READ_ONLY)
+        registry.code_mode = Runtime(self.limits.max_processes, self.limits.timeout)
 
     async def code_mode(self, args: Program, ex: Exchange) -> CallToolResult:
         """Run Python and return the final expression as JSON."""
