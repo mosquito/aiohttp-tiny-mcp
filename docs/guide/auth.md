@@ -770,8 +770,9 @@ provider data, so processes and hosts do not need to share them.
 `Identity.claims` holds all verified ID token claims. With `userinfo=True`, the
 provider also calls `userinfo_endpoint` with the provider access token. The
 userinfo `sub` must equal the ID token `sub`. The claims of both responses are
-merged, and ID token claims take precedence. The userinfo response must be JSON;
-signed userinfo responses are not supported.
+merged, and ID token claims take precedence. A verification flag applies only
+to the email address or phone number in the same response. The userinfo
+response must be JSON. Signed userinfo responses are not supported.
 
 The default scopes are `openid profile email`. `openid` is required. Use
 `extra_authorize_params` for provider-specific parameters such as `prompt`; the

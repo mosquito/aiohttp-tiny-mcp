@@ -184,6 +184,7 @@ class OIDC(OAuthProvider):
     ) -> Identity:
         discovery = await self.discover(http)
         claims = await self.verify_id_token(http, tokens.get("id_token"), nonce=nonce)
+        data = {}
         if self.userinfo:
             data = await provider_json(
                 http,
@@ -196,9 +197,12 @@ class OIDC(OAuthProvider):
             )
             if data.get("sub") != claims["sub"]:
                 raise UpstreamAuthError("The userinfo response belongs to another subject.")
-            # Signed ID token claims take precedence over userinfo claims.
-            claims = {**data, **claims}
-        return Identity(sub=claims["sub"], provider=self.issuer, claims=claims)
+        for contact in ("email", "phone_number"):
+            value = claims.get(contact, data.get(contact))
+            for source in (data, claims):
+                if not isinstance(value, str) or not value or source.get(contact) != value:
+                    source.pop(contact + "_verified", None)
+        return Identity(sub=claims["sub"], provider=self.issuer, claims={**data, **claims})
 
     async def verify_id_token(self, http: ClientSession, token: Any, *, nonce: str) -> dict:
         """Return the claims of a valid ID token. Raise UpstreamAuthError for all failures."""

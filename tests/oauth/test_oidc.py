@@ -296,6 +296,41 @@ async def test_userinfo_adds_claims_and_id_token_claims_win(idp, unused_tcp_port
         assert seen[0].claims["preferred_username"] == "alice"
 
 
+@pytest.mark.parametrize("field", ["email", "phone_number"])
+@pytest.mark.parametrize(
+    "token, info, expected",
+    [
+        (("old", None), ("new", True), ("old", None)),
+        (("same", None), ("same", True), ("same", True)),
+        (("same", False), ("same", True), ("same", False)),
+        (("old", True), ("new", False), ("old", True)),
+        ((None, None), ("new", True), ("new", True)),
+        ((None, True), ("new", None), ("new", None)),
+        (("old", None), (None, True), ("old", None)),
+    ],
+)
+async def test_contact_verification_follows_the_value(
+    idp, unused_tcp_port, field, token, info, expected
+):
+    flag = field + "_verified"
+    idp.claims = {field: token[0], flag: token[1]}
+    for key, value in zip((field, flag), info, strict=True):
+        if value is not None:
+            idp.userinfo[key] = value
+    seen = []
+
+    def identity(found):
+        seen.append((found.claims[field], found.claims.get(flag)))
+        return account(found)
+
+    async with mcp_server(provider(idp, userinfo=True), unused_tcp_port, identity) as (
+        server,
+        client,
+    ):
+        await sign_in(server, client, idp)
+    assert seen == [expected]
+
+
 async def test_userinfo_of_another_subject_is_refused(idp, unused_tcp_port):
     idp.userinfo = {"sub": "user-2", "preferred_username": "mallory"}
     async with mcp_server(provider(idp, userinfo=True), unused_tcp_port) as (server, client):
