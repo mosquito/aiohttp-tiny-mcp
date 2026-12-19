@@ -29,7 +29,16 @@ class Function:
             or inspect.isasyncgenfunction(fn)
         ):
             raise TypeError("Register a Python function that returns a value.")
-        self.signature = str(inspect.signature(fn))
+        signature = inspect.signature(fn)
+        # A default value can contain application data.
+        self.signature = str(
+            signature.replace(
+                parameters=[
+                    arg if arg.default is inspect.Parameter.empty else arg.replace(default=...)
+                    for arg in signature.parameters.values()
+                ]
+            )
+        )
         self.description = inspect.getdoc(fn) or ""
         self.checked = validate_call(config=ConfigDict(strict=True), validate_return=True)(fn)
         self.is_async = inspect.iscoroutinefunction(fn)

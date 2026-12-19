@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import keyword
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
@@ -14,6 +13,7 @@ from aiohttp_tiny_mcp.protocol.models import CallToolParams, GetPromptParams, Re
 from aiohttp_tiny_mcp.server.resource_auth import resource_refusal, visible_resource
 from aiohttp_tiny_mcp.server.specs import ResourceSpec
 
+from .catalogue import Catalogue, attribute
 from .dispatch import Operations
 from .functions import Function
 from .runtime import bounded_json, monty
@@ -137,17 +137,15 @@ class Bindings:
         return call
 
     def modules(self) -> dict[str, monty.ExternalModule]:
-        tools = {
-            name: self.bind(name)
-            for name in self.tools
-            if name.isidentifier() and not keyword.iskeyword(name) and not name.startswith("__")
-        }
+        tools = {name: self.bind(name) for name in self.tools if attribute(name)}
         tools["call"] = self.call
         return {
             "tools": monty.ExternalModule(tools),
             "resources": monty.ExternalModule({"read": self.read}),
             "prompts": monty.ExternalModule({"get": self.get}),
-            "sandbox": monty.ExternalModule({"budget": self.mode.limits.budget}),
+            "sandbox": monty.ExternalModule(
+                {"budget": self.mode.limits.budget, **Catalogue(self).api()}
+            ),
             **{
                 module: monty.ExternalModule(
                     {name: self.host_function(fn) for name, fn in functions.items()}

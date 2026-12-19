@@ -123,7 +123,12 @@ class CodeMode(Extension):
         registry.code_mode = Runtime(self.limits.max_processes, self.limits.timeout)
 
     async def code_mode(self, args: Program, ex: Exchange) -> CallToolResult:
-        """Return the last Python expression as JSON. Use import sandbox for sandbox.budget()."""
+        """Combine MCP calls in Python. The last expression gives the JSON result.
+
+        Use import sandbox and call sandbox.modules(), sandbox.search(query),
+        sandbox.describe(name) or sandbox.budget(). Import tools, resources or
+        prompts and await calls. Catch ToolError for an operation that fails.
+        """
         runtime = ex.registry.code_mode
         assert runtime is not None
         limits = self.limits
