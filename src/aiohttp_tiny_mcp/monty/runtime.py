@@ -36,7 +36,8 @@ def bounded_json(value: Any, limit: int, label: str) -> str:
 
 
 class Runtime:
-    def __init__(self, max_processes: int, timeout: float) -> None:
+    def __init__(self, max_processes: int, timeout: float, addresses: frozenset[str]) -> None:
+        self.addresses = addresses
         self.max_processes = max_processes
         self.timeout = timeout
         self._pools: dict[asyncio.AbstractEventLoop, monty.AsyncMonty] = {}

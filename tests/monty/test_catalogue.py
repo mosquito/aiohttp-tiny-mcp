@@ -90,4 +90,6 @@ import sandbox
             if user == "a":
                 assert all(result.structured_content)
             else:
-                assert result.structured_content == [[], [], [], None]
+                names, addresses, matches, description = result.structured_content
+                assert (names, matches, description) == ([], [], None)
+                assert all(uri.startswith("code-mode://") for uri in addresses)

@@ -61,6 +61,7 @@ from .request_state import RequestStates, protect_request_state, restore_request
 from .resource_auth import resource_refusal, visible_resource
 from .resource_tools import (
     PROMPT_SCHEME,
+    hidden_resources,
     prompt_address,
     prompt_addresses,
     prompt_modes,
@@ -464,10 +465,12 @@ class Dispatcher:
         return Value(result=handle_result(value, ex))
 
     async def list_resources(self, ex: Exchange, *, params: ListParams | None = None) -> Outcome:
+        hidden = hidden_resources(ex)
         defs: list[ResourceDef] = [
             d
             for spec in self.registry.resources_fixed.values()
             if isinstance(d := ex.adapter.describe_resource(spec), ResourceDef)
+            and d.uri not in hidden
         ]
         if prompts_as_resources(self.registry, ex.request):
             defs.extend(prompt_resources(self.registry, ex.adapter))
@@ -499,6 +502,8 @@ class Dispatcher:
 
     async def read_resource(self, ex: Exchange, *, uri: str | None = None) -> Outcome:
         uri = uri if uri is not None else ex.call.target or ""
+        if uri in hidden_resources(ex):
+            return Failure(FailureKind.RESOURCE_NOT_FOUND, f"resource not found: {uri}")
         if uri.casefold().startswith(PROMPT_SCHEME) and prompts_as_resources(
             self.registry, ex.request
         ):

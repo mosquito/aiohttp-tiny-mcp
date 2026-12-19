@@ -48,6 +48,13 @@ def tool_modes(registry: Registry, request: RequestLike) -> frozenset[str]:
     return modes or TOOL_MODES
 
 
+def hidden_resources(ex: Exchange) -> frozenset[str]:
+    runtime = ex.registry.code_mode
+    if runtime is not None and "code" not in tool_modes(ex.registry, ex.request):
+        return runtime.addresses
+    return frozenset()
+
+
 def resource_modes(registry: Registry, request: RequestLike) -> frozenset[str]:
     """Read interface modes without assigning state to a shared registry."""
     if not registry.resource_tools:
@@ -287,10 +294,12 @@ async def mcp_resources_list(args: ResourceListArguments, ex: Exchange) -> CallT
     query = (args.query or "").casefold()
     with_prompts = prompts_as_resources(ex.registry, ex.request)
     if args.templates is not True:
+        hidden = hidden_resources(ex)
         entries.extend(
             (f"resource:{definition.uri}", definition)
             for spec in ex.registry.resources_fixed.values()
             if isinstance(definition := ex.adapter.describe_resource(spec), ResourceDef)
+            and definition.uri not in hidden
             and query in definition.uri.casefold()
         )
         if with_prompts:

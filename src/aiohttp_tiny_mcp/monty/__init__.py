@@ -11,6 +11,7 @@ from aiohttp_tiny_mcp import CallToolResult, Exchange, Extension, Hint, Registry
 
 from .bindings import Bindings
 from .functions import RESERVED, Function, Modules, check_name
+from .resources import publish
 from .runtime import TIMEOUT, Runtime, bounded_json, monty
 
 __all__ = ["CodeMode"]
@@ -87,6 +88,7 @@ class CodeMode(Extension):
         max_output_bytes: int = 256 * 1024,
     ) -> None:
         super().__init__("aiohttp-tiny-mcp/code-mode")
+        publish(self)
         self.tool_names = selected(tools)
         self.resource_uris = selected(resources)
         self.prompt_names = selected(prompts)
@@ -126,7 +128,9 @@ class CodeMode(Extension):
         registry.tool(
             self.code_mode, annotations=Hint.DESTRUCTIVE | ~Hint.READ_ONLY, streaming=True
         )
-        registry.code_mode = Runtime(self.limits.max_processes, self.limits.timeout)
+        registry.code_mode = Runtime(
+            self.limits.max_processes, self.limits.timeout, frozenset(self.resources)
+        )
 
     async def code_mode(self, args: Program, ex: Exchange) -> CallToolResult:
         """Combine MCP calls in Python. The last expression gives the JSON result.
