@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 
@@ -9,6 +10,7 @@ def test_import_error_names_the_missing_dependency(tmp_path):
         result = subprocess.run(
             [sys.executable, "-c", "from aiohttp_tiny_mcp.monty import CodeMode"],
             cwd=tmp_path,
+            env={**os.environ, "NO_COLOR": "1"},
             capture_output=True,
             text=True,
         )
