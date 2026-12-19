@@ -10,7 +10,9 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel
 
 from aiohttp_tiny_mcp import CallToolResult, Exchange, TextContent
-from aiohttp_tiny_mcp.protocol.models import CallToolParams
+from aiohttp_tiny_mcp.protocol.models import CallToolParams, GetPromptParams, ReadResourceParams
+from aiohttp_tiny_mcp.server.resource_auth import resource_refusal, visible_resource
+from aiohttp_tiny_mcp.server.specs import ResourceSpec
 
 from .dispatch import Operations
 from .runtime import bounded_json, monty
@@ -83,6 +85,50 @@ class Bindings:
 
         return call
 
+    def resource_address(self, spec: ResourceSpec) -> str | None:
+        parent = self.ops.parent
+        if (
+            resource_refusal(spec, parent.principal)
+            or parent.adapter.describe_resource(spec) is None
+        ):
+            return None
+        if spec.definition is not None:
+            address = spec.definition.uri
+        else:
+            assert spec.template is not None
+            address = spec.template.uri_template
+        allowed = self.mode.resource_uris
+        return address if allowed is None or address in allowed else None
+
+    async def read(self, uri: str) -> Any:
+        async def invoke() -> Any:
+            parent = self.ops.parent
+            spec = visible_resource(parent.registry, parent.adapter, uri)
+            if spec is None or self.resource_address(spec) is None:
+                raise RuntimeError("Resource unavailable.")
+            return tool_value(await self.ops.invoke(ReadResourceParams(uri=uri)))
+
+        return await self.run(uri, invoke)
+
+    def has_prompt(self, name: str) -> bool:
+        parent = self.ops.parent
+        allowed = self.mode.prompt_names
+        spec = parent.registry.prompts.get(name)
+        return (
+            (allowed is None or name in allowed)
+            and spec is not None
+            and parent.adapter.describe_prompt(spec) is not None
+        )
+
+    async def get(self, name: str, /, **kwargs: Any) -> Any:
+        async def invoke() -> Any:
+            if not self.has_prompt(name):
+                raise RuntimeError("Prompt unavailable.")
+            params = GetPromptParams(name=name, arguments=kwargs)
+            return tool_value(await self.ops.invoke(params))
+
+        return await self.run([name, kwargs], invoke)
+
     def modules(self) -> dict[str, monty.ExternalModule]:
         tools = {
             name: self.bind(name)
@@ -92,5 +138,7 @@ class Bindings:
         tools["call"] = self.call
         return {
             "tools": monty.ExternalModule(tools),
+            "resources": monty.ExternalModule({"read": self.read}),
+            "prompts": monty.ExternalModule({"get": self.get}),
             "sandbox": monty.ExternalModule({"budget": self.mode.limits.budget}),
         }
