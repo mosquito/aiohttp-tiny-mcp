@@ -61,7 +61,8 @@ class Catalogue:
             "prompts": "Get messages with await prompts.get(name, **kwargs).",
             "sandbox": (
                 "modules(), tools(), resources(), prompts(), "
-                "describe(name), search(query), budget()"
+                "describe(name), search(query), budget(), await log(level, data), "
+                "await progress(progress, total=None, message=None)"
             ),
         }
         for module, functions in bindings.mode.functions.items():

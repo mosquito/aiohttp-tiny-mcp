@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel
 
 from aiohttp_tiny_mcp import CallToolResult, Exchange, TextContent
+from aiohttp_tiny_mcp.protocol.core import LOG_LEVELS
 from aiohttp_tiny_mcp.protocol.models import CallToolParams, GetPromptParams, ReadResourceParams
 from aiohttp_tiny_mcp.server.resource_auth import resource_refusal, visible_resource
 from aiohttp_tiny_mcp.server.specs import ResourceSpec
@@ -148,6 +149,25 @@ class Bindings:
 
         return call
 
+    async def progress(
+        self, progress: float, total: float | None = None, message: str | None = None
+    ) -> None:
+        if (
+            type(progress) not in (int, float)
+            or (total is not None and type(total) not in (int, float))
+            or (message is not None and not isinstance(message, str))
+        ):
+            raise RuntimeError("Invalid progress arguments.")
+        await self.run(
+            [progress, total, message],
+            lambda: self.ops.parent.progress(progress, total, message),
+        )
+
+    async def log(self, level: str, data: Any) -> None:
+        if level not in LOG_LEVELS:
+            raise RuntimeError("Invalid log level.")
+        await self.run([level, data], lambda: self.ops.parent.log(level, data))
+
     def modules(self) -> dict[str, monty.ExternalModule]:
         tools = {name: self.bind(name) for name in self.tools if attribute(name)}
         tools["call"] = self.call
@@ -156,7 +176,12 @@ class Bindings:
             "resources": monty.ExternalModule({"read": self.read}),
             "prompts": monty.ExternalModule({"get": self.get}),
             "sandbox": monty.ExternalModule(
-                {"budget": self.mode.limits.budget, **Catalogue(self).api()}
+                {
+                    "budget": self.mode.limits.budget,
+                    "progress": self.progress,
+                    "log": self.log,
+                    **Catalogue(self).api(),
+                }
             ),
             **{
                 module: monty.ExternalModule(
