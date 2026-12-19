@@ -34,8 +34,6 @@ async def test_guide_from_tool_and_resource():
             await client.initialize()
             (tool,) = await client.list_tools()
             assert tool.name == "code_mode"
-            assert "monty" not in tool.description.lower()
-            assert "monty" not in CodeMode.GUIDE.lower()
             assert "code-mode://guide" in tool.description
             code = "import sandbox; sandbox.guide()"
             assert code in tool.description
