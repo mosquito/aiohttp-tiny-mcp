@@ -178,6 +178,9 @@ search within each organization. Live MCP notifications deliver updates, with
 polling as a fallback. Optional JWT authentication binds each agent to an
 organization and user, and Observe shows its activity.
 
+MCP Chat requires Python 3.11 or later. Use [Code Mode](examples/mcp-chat/README.md#code-mode)
+to combine chat operations in one call.
+
 The example has its own `pyproject.toml`, SQLite database, and setup guide for
 Codex, Claude Code, Pi, Cursor, and VS Code.
 

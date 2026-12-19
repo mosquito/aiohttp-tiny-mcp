@@ -161,7 +161,7 @@ async def stream(
                 break
             try:
                 await asyncio.wait_for(queue.get(), timeout=wait)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass
             if feed.closed:
                 break

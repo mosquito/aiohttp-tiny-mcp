@@ -11,6 +11,7 @@ from aiohttp import web
 from aiohttp_tiny_mcp import Endpoint, Exchange, Icons, Principal, Registry, TaskMaybe
 from aiohttp_tiny_mcp.console import Console, ConsoleEndpoint
 from aiohttp_tiny_mcp.extensions.tasks import Tasks
+from aiohttp_tiny_mcp.monty import CodeMode
 from aiohttp_tiny_mcp.storage.hub import NOTIFICATIONS, Subscription, topic
 from aiohttp_tiny_mcp.storage.sqlite import SqliteHub, SqliteSessionStore, SqliteStorage
 from pydantic import BaseModel, Field
@@ -90,6 +91,7 @@ def build_registry(
     )
     # An inbox call that waits can return a task.
     registry.extension(Tasks())
+    registry.extension(CodeMode())
 
     async def membership_updated(principal: Principal) -> None:
         for uri in ("chat://channels", "chat://subscriptions", "chat://inbox"):
