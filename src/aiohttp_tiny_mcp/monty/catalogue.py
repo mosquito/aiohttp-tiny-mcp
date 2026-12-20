@@ -6,7 +6,7 @@ import keyword
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from enum import Enum
-from functools import cached_property
+from functools import cached_property, lru_cache
 from inspect import formatannotation
 from types import MappingProxyType, NoneType, SimpleNamespace, UnionType
 from typing import TYPE_CHECKING, Any, Literal, Union, get_args, get_origin, get_type_hints
@@ -58,7 +58,8 @@ def argument_type(hint: Any) -> str:
     return formatannotation(hint)
 
 
-def arguments(model: type[BaseModel]) -> list[str]:
+@lru_cache
+def arguments(model: type[BaseModel]) -> tuple[str, ...]:
     # Pydantic has already resolved local names and generic parameters.
     annotations = {name: field.annotation for name, field in model.model_fields.items()}
     hints = get_type_hints(SimpleNamespace(__annotations__=annotations))
@@ -66,10 +67,10 @@ def arguments(model: type[BaseModel]) -> list[str]:
     for name, field in model.model_fields.items():
         key = field.alias or name
         if not attribute(key):
-            return ["**kwargs"]
+            return ("**kwargs",)
         suffix = "" if field.is_required() else " = ..."
         result.append(f"{key}: {argument_type(hints[name])}{suffix}")
-    return result
+    return tuple(result)
 
 
 def references(node: Any) -> Iterator[str]:
@@ -177,11 +178,12 @@ class Catalogue:
                 call = f"tools.{name}"
             else:
                 call = "tools.call"
-                args.insert(0, repr(name))
+                args = (repr(name), *args)
             add("tools", name, f"await {call}({', '.join(args)})", tool.description)
-            output = tool.output_schema
-            if output is not None:
-                groups["tools"][name]["returns"] = return_type(output)
+            if tool.output_schema is not None:
+                if tool._code_mode_returns is None:
+                    tool._code_mode_returns = return_type(tool.output_schema)
+                groups["tools"][name]["returns"] = tool._code_mode_returns
         for spec in (*registry.resources_fixed.values(), *registry.resources_templated):
             address = bindings.resource_address(spec)
             if address is not None:

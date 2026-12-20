@@ -39,10 +39,10 @@ import sandbox, tools
 [sandbox.modules(), sandbox.tools(), sandbox.resources(), sandbox.prompts(),
  sandbox.describe("tools.find-book"), sandbox.search("STATISTICS"),
  sandbox.describe("stats.score"), sandbox.describe("prompts.private"),
- sandbox.search("private"), await tools.search(name="book")]
+ sandbox.search("private"), await tools.search(name="book"), sandbox.describe("prompts.hello")]
 """,
     )
-    modules, tools, resources, prompts, tool, stats, fn, hidden, hits, answer = data
+    modules, tools, resources, prompts, tool, stats, fn, hidden, hits, answer, prompt = data
     assert {"stats", "statistics", "csv", "sandbox", "tools", "resources", "prompts"} <= set(
         modules
     )
@@ -50,6 +50,7 @@ import sandbox, tools
     assert resources == ["data://{name}"]
     assert prompts == ["hello"]
     assert "tools.call('find-book', name: str)" in tool["signature"]
+    assert prompt["signature"] == "await prompts.get('hello', name: str)"
     assert "book" in tool["description"]
     assert "median(" in stats[0]["description"]
     assert "value: int" in fn["signature"] and "hidden-default" not in str(fn)

@@ -2,6 +2,7 @@ import json
 import re
 from enum import Enum
 from typing import Annotated, Literal
+from unittest.mock import patch
 
 import pytest
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
@@ -18,7 +19,7 @@ from aiohttp_tiny_mcp import (
 from aiohttp_tiny_mcp.testing import connect, serving
 
 pytest.importorskip("pydantic_monty")
-from aiohttp_tiny_mcp.monty import CodeMode  # noqa: E402
+from aiohttp_tiny_mcp.monty import CodeMode, catalogue  # noqa: E402
 
 
 class Empty(BaseModel):
@@ -81,11 +82,13 @@ async def test_tool_signatures_and_results():
         return args.sensor
 
     async with connect(registry) as client:
-        resource = await client.read_resource("code-mode://tools")
-        entries = {item["name"]: item for item in json.loads(resource.contents[0].text)}
-        code = 'import sandbox\nsandbox.describe("tools.update")'
-        reply = await client.call_tool("code_mode", {"code": code})
+        with patch.object(catalogue, "return_type", wraps=catalogue.return_type) as render:
+            resource = await client.read_resource("code-mode://tools")
+            code = 'import sandbox\nsandbox.describe("tools.update")'
+            reply = await client.call_tool("code_mode", {"code": code})
+            render.assert_called_once()
 
+    entries = {item["name"]: item for item in json.loads(resource.contents[0].text)}
     assert reply.structured_content == entries["update"]
     assert entries["update"]["signature"] == (
         "await tools.update(volumes: list[str] = ..., expected: str | None, "
