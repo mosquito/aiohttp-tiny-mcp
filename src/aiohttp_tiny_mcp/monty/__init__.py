@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, PositiveFloat, PositiveInt
 from aiohttp_tiny_mcp import CallToolResult, Exchange, Extension, Hint, Registry, Text, TextContent
 
 from .bindings import Bindings
+from .execution import execute
 from .functions import RESERVED, Function, Modules, check_name
 from .guide import DEFAULT_GUIDE
 from .resources import publish
@@ -154,21 +155,7 @@ class CodeMode(Extension):
             return CallToolResult.failure(f"Code exceeds {limits.max_code_bytes} bytes.")
         bindings = Bindings(self, ex)
         try:
-            async with runtime.session(
-                limits=limits.interpreter(),
-                modules=bindings.modules(),
-                identity=ex.principal.identity if ex.principal is not None else None,
-            ) as session:
-                try:
-                    value = await session.feed_run(
-                        args.code,
-                        cwd="/",
-                        os=bindings.handle_os,
-                        inputs={"ToolError": RuntimeError},
-                        print_callback=lambda *_: None,
-                    )
-                finally:
-                    await bindings.aclose()
+            value = await execute(runtime, bindings, args.code)
         except TimeoutError:
             return CallToolResult.failure(TIMEOUT)
         except (monty.MontyRuntimeError, monty.MontySyntaxError, ValueError) as exc:

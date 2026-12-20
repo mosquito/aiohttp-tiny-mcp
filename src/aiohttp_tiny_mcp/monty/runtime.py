@@ -86,6 +86,7 @@ class Runtime:
         limits: monty.ResourceLimits | None = None,
         modules: dict[str, monty.ExternalModule] | None = None,
         identity: str | None = None,
+        deadline: float | None = None,
     ) -> AsyncGenerator[monty.AsyncMontySession, None]:
         if sys.version_info < (3, 11):
             raise RuntimeError("Code Mode requires Python 3.11 or later.")
@@ -98,7 +99,9 @@ class Runtime:
             if identity is not None
             else nullcontext()
         )
-        async with asyncio.timeout(self.timeout), gate:
+        if deadline is None:
+            deadline = asyncio.get_running_loop().time() + self.timeout
+        async with asyncio.timeout_at(deadline), gate:
             pool = await self.pool()
             async with pool.checkout(
                 limits=limits, external_modules=modules, os_policy={"sleep": "call_host"}

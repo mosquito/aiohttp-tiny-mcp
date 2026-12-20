@@ -13,7 +13,6 @@ from aiohttp_tiny_mcp.protocol.core import LOG_LEVELS
 from aiohttp_tiny_mcp.protocol.models import CallToolParams, GetPromptParams, ReadResourceParams
 from aiohttp_tiny_mcp.server.resource_auth import resource_refusal, visible_resource
 from aiohttp_tiny_mcp.server.specs import ResourceSpec
-from aiohttp_tiny_mcp.server.tasks import stop
 
 from .catalogue import Catalogue, attribute
 from .dispatch import Operations
@@ -44,7 +43,6 @@ class Bindings:
         self.ops = Operations(parent)
         self.remaining = mode.limits.max_calls
         self.slots = asyncio.Semaphore(mode.limits.concurrency)
-        self.active: set[asyncio.Task[Any]] = set()
         self.tools = {
             name: spec
             for name, spec in self.ops.tools().items()
@@ -61,9 +59,6 @@ class Bindings:
     async def run(self, arguments: Any, invoke: Callable[[], Awaitable[Any]]) -> Any:
         self.count_call()
         limits = self.mode.limits
-        task = asyncio.current_task()
-        assert task is not None
-        self.active.add(task)
         try:
             bounded_json(arguments, limits.max_argument_bytes, "Arguments")
             async with self.slots:
@@ -77,13 +72,6 @@ class Bindings:
             return result
         except ValueError as exc:
             raise RuntimeError(str(exc)) from None
-        finally:
-            self.active.discard(task)
-
-    async def aclose(self) -> None:
-        # A cancelled interpreter can leave host callbacks in the event loop.
-        self.remaining = 0
-        await stop(*self.active)
 
     async def call(self, *args: Any, **kwargs: Any) -> Any:
         if len(args) != 1 or not isinstance(args[0], str):
