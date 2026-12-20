@@ -245,10 +245,19 @@ Put irreversible work in that handler after its last question. Send each
 reply once. If two nodes receive the same reply at the same time, both
 can continue the program and repeat writes after the pause.
 
+With `asyncio.gather`, operations can use the same local question key.
+The server gives each question a separate key. It waits for active work
+to finish or pause before it asks the client. The execution timer runs
+while that work continues. MRTR returns all questions for the round.
+Send an answer for each key. Push sends one question at a time.
+Only calls that need an answer resume. The program keeps completed
+results in argument order. A resumed call does not use another call
+from the budget.
+
 Use a trusted shared session store for several workers or nodes. Only the
 server stores snapshots. Use the same caller, scopes, protocol revision,
 Monty version and limits across rounds. The raw snapshot and its metadata can use up to
-`2 * (memory_limit + max_code_bytes)` bytes. Each snapshot expires after 60 seconds
+`2 * (memory_limit + max_code_bytes)` bytes. Each stored MRTR snapshot expires after 60 seconds
 or `request_state_ttl_seconds`, whichever is shorter. Waiting for a reply
 does not use or reset the remaining execution time. The server uses
 gzip level 5 for [snapshot storage](../deployment/stores.md#code-mode-snapshots).
