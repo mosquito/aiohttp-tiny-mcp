@@ -8,6 +8,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from pydantic import BaseModel
 
 from aiohttp_tiny_mcp import Endpoint, Registry
+from aiohttp_tiny_mcp.protocol.models import CompleteParams
 
 pytestmark = pytest.mark.asyncio
 
@@ -765,6 +766,32 @@ async def test_completion(client):
     )
     body = await resp.json()
     assert body["result"]["completion"]["values"] == ["python"]
+
+
+@pytest.mark.parametrize("count", [100, 101])
+async def test_completion_count(count):
+    registry = Registry("test", "1")
+    values = [str(n) for n in range(count)]
+
+    @registry.completions
+    async def complete(args: CompleteParams) -> list[str]:
+        return values
+
+    async with TestClient(TestServer(Endpoint(registry).app("/mcp"))) as client:
+        resp = await post26(
+            client,
+            "completion/complete",
+            {
+                "ref": {"type": "ref/prompt", "name": "greet"},
+                "argument": {"name": "language", "value": ""},
+            },
+        )
+        body = await resp.json()
+    assert body["result"]["completion"] == {
+        "values": values[:100],
+        "total": count,
+        "hasMore": count > 100,
+    }
 
 
 async def test_batch_only_on_2025_03_26(client):

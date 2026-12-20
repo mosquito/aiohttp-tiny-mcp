@@ -78,9 +78,14 @@ Import `sandbox` in the program. Call `sandbox.modules()`, `sandbox.tools()`,
 `sandbox.search("temperature")` to find entries. Use
 `sandbox.describe("tools.read")` for a signature and description.
 Enum arguments show the accepted values as `Literal` choices. If a tool
-declares an output schema, its entry also includes `returns`. This field
-shows the result fields and one level of nested objects. The
-`code-mode://tools` resource contains the same entries.
+declares an output schema, its entry also includes `returns`. It shows all
+top-level fields and one level of nested object fields. A list does not use
+an object level. For example, `{items: list[{id: int, title: str}]}` tells
+you which fields to read from each item. The catalogue keeps full descriptions
+and uses the same depth for wide and narrow results. The configured byte
+limits apply to the complete result of a sandbox call.
+
+The `code-mode://tools` resource contains the same entries.
 Monty implements a subset of Python. For example, check
 `sandbox.describe("statistics")` before you select a function.
 
@@ -106,8 +111,11 @@ the `return_exceptions` argument of `gather`.
 
 A tool with one text block returns a string. One binary block returns a typed
 object. Multiple blocks return a list of typed objects. Catch `ToolError` to
-handle a failed operation inside a program. This name is an alias for
-`RuntimeError`. An unhandled error gives an MCP tool error.
+handle a failed operation inside a program. `ToolError` is an alias for
+`RuntimeError`. The message includes all text blocks in order, one per line.
+An unhandled error gives an MCP tool error. If the error text exceeds
+`max_result_bytes` for a call or `max_output_bytes` for the program, the
+caller gets an explicit size error.
 
 The last expression supplies the JSON result. Print output is discarded.
 Read the JSON text from `result.content[0].text` on older revisions.

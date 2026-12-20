@@ -29,6 +29,24 @@ class Reading(BaseModel):
     sensor: str
 
 
+async def test_catalogue_keeps_the_full_description():
+    registry = Registry("test", "1", extensions=[CodeMode()])
+    description = "Read the sensor. " * 40 + "Check the timestamp before use."
+
+    @registry.tool(description=description)
+    async def read(args: Reading):
+        return args.sensor
+
+    async with connect(registry) as client:
+        resource = await client.read_resource("code-mode://tools")
+        code = 'import sandbox\n[sandbox.describe("tools.read"), sandbox.search("timestamp")]'
+        reply = await client.call_tool("code_mode", {"code": code})
+
+    entry, matches = reply.structured_content
+    assert entry["description"] == description
+    assert matches == [entry] == json.loads(resource.contents[0].text)
+
+
 async def test_tool_signatures_and_results():
     class Status(str, Enum):
         OPEN = "open"
@@ -79,6 +97,36 @@ async def test_tool_signatures_and_results():
         "cursor: int | None}"
     )
     assert "returns" not in entries["echo"]
+
+
+async def test_function_signature():
+    class Status(str, Enum):
+        OPEN = "open"
+        DONE = "done"
+
+    mode = CodeMode()
+
+    @mode.function(module="stats")
+    def select(
+        values: list[Annotated[str, AfterValidator(str.strip)]],
+        /,
+        *,
+        status: Status,
+        token: str = "hidden-default",
+    ) -> Annotated[str, Field(min_length=1)]:
+        return values[0]
+
+    registry = Registry("test", "1", extensions=[mode])
+    async with connect(registry) as client:
+        resource = await client.read_resource("code-mode://modules")
+        code = 'import sandbox\nsandbox.describe("stats.select")'
+        reply = await client.call_tool("code_mode", {"code": code})
+
+    assert reply.structured_content in json.loads(resource.contents[0].text)
+    assert reply.structured_content["signature"] == (
+        "await stats.select(values: list[str], /, *, "
+        "status: Literal['open', 'done'], token: str = ...) -> str"
+    )
 
 
 async def test_guide_from_tool_and_resource():

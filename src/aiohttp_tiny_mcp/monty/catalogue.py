@@ -132,7 +132,7 @@ class Catalogue:
             groups[group][name] = {
                 "name": name,
                 "signature": signature,
-                "description": (description or "")[:512],
+                "description": description or "",
             }
 
         modules = {

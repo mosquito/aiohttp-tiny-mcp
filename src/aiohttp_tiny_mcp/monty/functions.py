@@ -6,10 +6,11 @@ import asyncio
 import inspect
 import keyword
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, get_type_hints
 
 from pydantic import ConfigDict, ValidationError, validate_call
 
+from .catalogue import argument_type
 from .stdlib import STANDARD_MODULES
 
 Modules = Mapping[str, Mapping[str, Callable[..., Any]]]
@@ -21,6 +22,12 @@ def check_name(name: str) -> None:
         raise ValueError(f"Invalid sandbox name: {name!r}")
 
 
+class SignatureText(str):
+    """Let inspect show formatted types and defaults without quotes."""
+
+    __repr__ = str.__str__
+
+
 class Function:
     def __init__(self, fn: Callable[..., Any]) -> None:
         if (
@@ -30,13 +37,18 @@ class Function:
         ):
             raise TypeError("Register a Python function that returns a value.")
         signature = inspect.signature(fn)
+        hints = {key: SignatureText(argument_type(t)) for key, t in get_type_hints(fn).items()}
         # A default value can contain application data.
         self.signature = str(
             signature.replace(
                 parameters=[
-                    arg if arg.default is inspect.Parameter.empty else arg.replace(default=...)
+                    arg.replace(
+                        annotation=hints.get(arg.name, arg.empty),
+                        default=arg.empty if arg.default is arg.empty else SignatureText("..."),
+                    )
                     for arg in signature.parameters.values()
-                ]
+                ],
+                return_annotation=hints.get("return", signature.empty),
             )
         )
         self.description = inspect.getdoc(fn) or ""

@@ -4,6 +4,7 @@ import pytest
 from pydantic import BaseModel
 
 from aiohttp_tiny_mcp import CallToolResult, ImageContent, Registry, TextContent
+from aiohttp_tiny_mcp.testing import connect
 
 pytest.importorskip("pydantic_monty")
 from aiohttp_tiny_mcp.monty import CodeMode  # noqa: E402
@@ -55,6 +56,34 @@ text = await tools.content(name=c["value"])
         image,
         [{"type": "text", "text": "caption"}, image],
     ]
+
+
+async def test_nested_error_keeps_the_direct_message():
+    registry = Registry("test", "1", extensions=[CodeMode(max_result_bytes=1024)])
+
+    @registry.tool
+    async def fail(args: Data):
+        return CallToolResult(
+            content=[TextContent(text=args.name), TextContent(text="Check the input.")],
+            is_error=True,
+        )
+
+    code = """
+import tools
+try:
+    await tools.fail(name=message)
+except ToolError as exc:
+    detail = str(exc)
+detail
+"""
+    async with connect(registry) as client:
+        message = "a" * 600 + " final detail"
+        direct = await client.call_tool("fail", {"name": message})
+        nested = await client.call_tool("code_mode", {"code": f"message = {message!r}\n{code}"})
+        assert direct.is_error and not nested.is_error
+        assert nested.structured_content == "\n".join(block.text for block in direct.content)
+        large = await client.call_tool("code_mode", {"code": "message = 'é' * 513\n" + code})
+        assert large.structured_content == "Error message exceeds 1024 bytes."
 
 
 @pytest.mark.parametrize("names", [set(), {"other"}])

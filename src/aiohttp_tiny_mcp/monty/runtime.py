@@ -23,6 +23,13 @@ except ModuleNotFoundError as exc:
 TIMEOUT = "The program timed out. Changes may persist. Check the result before you retry."
 
 
+def error_message(error: Exception, limit: int) -> str:
+    text = str(error)
+    if len(text) > limit or len(text.encode()) > limit:
+        return f"Error message exceeds {limit} bytes."
+    return text
+
+
 def check_keys(value: Any) -> None:
     if isinstance(value, dict):
         for key, item in value.items():

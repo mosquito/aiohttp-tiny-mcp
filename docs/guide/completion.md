@@ -90,8 +90,10 @@ assert len(everything.completion.values) == 4
 
 ## Returning more than a list
 
-Return a `Completion` to say there are more matches than were sent. A client
-shows that as "and 900 more" rather than pretending the list is complete.
+For a list, the server sends the first 100 matches and sets `total` to the
+full count. If the list has more than 100 matches, it sets `hasMore` to true.
+
+Return a `Completion` to supply the count and select the matches yourself.
 
 <!-- name: test_completion -->
 ```python
@@ -102,9 +104,6 @@ async def complete_many(args: CompleteParams) -> Completion:
     matches = [f"item-{n}" for n in range(1000)]
     return Completion(values=matches[:100], total=len(matches), has_more=True)
 ```
-
-A bare list is truncated to a hundred values, which is the specification's
-limit, and reported as the total.
 
 ## Filtering yourself
 

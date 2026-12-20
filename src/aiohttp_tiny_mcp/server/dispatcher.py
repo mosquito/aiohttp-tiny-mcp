@@ -606,5 +606,7 @@ class Dispatcher:
         value = await completer.call(dict(ex.call.arguments), ex)
         if isinstance(value, Completion):
             return Value(result=CompleteResult(completion=value))
-        values = list(value)[:100]
-        return Value(result=CompleteResult(completion=Completion(values=values, total=len(values))))
+        values = list(value)
+        total = len(values)
+        completion = Completion(values=values[:100], total=total, has_more=total > 100)
+        return Value(result=CompleteResult(completion=completion))
