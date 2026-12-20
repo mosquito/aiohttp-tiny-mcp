@@ -51,8 +51,13 @@ async def test_json_keys_must_be_strings(run_code, code):
     assert "JSON object keys must be strings" in error
 
 
+async def test_small_output_limit(run_code):
+    registry = Registry("test", "1", extensions=[CodeMode(max_output_bytes=12)])
+    assert await run_code(registry, "'é'*7", error=True) == "Output exceeds 12 bytes."
+
+
 async def test_errors_and_recovery():
-    mode = CodeMode(max_processes=1, timeout=0.5, max_code_bytes=64, max_output_bytes=12)
+    mode = CodeMode(max_processes=1, timeout=0.5, max_code_bytes=64, max_output_bytes=1024)
     registry = Registry("test", "1", extensions=[mode])
     async with connect(registry) as client:
         for source, message in (
@@ -60,7 +65,8 @@ async def test_errors_and_recovery():
             ("1/0", "ZeroDivisionError"),
             ("b'bad'", "JSON"),
             ("float('nan')", "JSON"),
-            ("'é'*7", "12 bytes"),
+            ("raise ValueError('é' * 513)", "Error message exceeds 1024 bytes"),
+            ("raise ValueError('a' * 600 + ' final detail')", "final detail"),
             ("#" + "é" * 32, "64 bytes"),
             ("import sandbox\nsandbox.usage()", "AttributeError"),
             ("import time\ntime.sleep(1)", "Positive sleep durations are disabled"),

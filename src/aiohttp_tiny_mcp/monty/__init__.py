@@ -13,7 +13,7 @@ from .bindings import Bindings
 from .functions import RESERVED, Function, Modules, check_name
 from .guide import DEFAULT_GUIDE
 from .resources import publish
-from .runtime import TIMEOUT, Runtime, bounded_json, monty
+from .runtime import TIMEOUT, Runtime, bounded_json, error_message, monty
 
 __all__ = ["CodeMode"]
 
@@ -169,15 +169,19 @@ class CodeMode(Extension):
                     )
                 finally:
                     await bindings.aclose()
-            text = bounded_json(value, limits.max_output_bytes, "Output")
-            return CallToolResult(content=[TextContent(text=text)], structured_content=value)
         except TimeoutError:
             return CallToolResult.failure(TIMEOUT)
-        except monty.MontyRuntimeError as exc:
-            if isinstance(exc.exception(), TimeoutError):
+        except (monty.MontyRuntimeError, monty.MontySyntaxError, ValueError) as exc:
+            if isinstance(exc, monty.MontyRuntimeError) and isinstance(
+                exc.exception(), TimeoutError
+            ):
                 return CallToolResult.failure(TIMEOUT)
-            return CallToolResult.failure(str(exc)[:512])
-        except (monty.MontySyntaxError, ValueError) as exc:
-            return CallToolResult.failure(str(exc)[:512])
+            return CallToolResult.failure(error_message(exc, limits.max_output_bytes))
         except monty.MontyError:
             return CallToolResult.failure("The Python worker could not complete the program.")
+
+        try:
+            text = bounded_json(value, limits.max_output_bytes, "Output")
+        except ValueError as exc:
+            return CallToolResult.failure(str(exc))
+        return CallToolResult(content=[TextContent(text=text)], structured_content=value)

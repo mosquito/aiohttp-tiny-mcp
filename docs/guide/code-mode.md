@@ -111,8 +111,11 @@ the `return_exceptions` argument of `gather`.
 
 A tool with one text block returns a string. One binary block returns a typed
 object. Multiple blocks return a list of typed objects. Catch `ToolError` to
-handle a failed operation inside a program. This name is an alias for
-`RuntimeError`. An unhandled error gives an MCP tool error.
+handle a failed operation inside a program. `ToolError` is an alias for
+`RuntimeError`. The message includes all text blocks in order, one per line.
+An unhandled error gives an MCP tool error. If the error text exceeds
+`max_result_bytes` for a call or `max_output_bytes` for the program, the
+caller gets an explicit size error.
 
 The last expression supplies the JSON result. Print output is discarded.
 Read the JSON text from `result.content[0].text` on older revisions.

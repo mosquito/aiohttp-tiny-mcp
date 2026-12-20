@@ -18,7 +18,7 @@ from aiohttp_tiny_mcp.server.tasks import stop
 from .catalogue import Catalogue, attribute
 from .dispatch import Operations
 from .functions import Function
-from .runtime import bounded_json, monty
+from .runtime import bounded_json, error_message, monty
 
 if TYPE_CHECKING:
     from . import CodeMode
@@ -28,10 +28,8 @@ def tool_value(result: BaseModel) -> Any:
     if not isinstance(result, CallToolResult):
         return result.model_dump(mode="json", by_alias=True, exclude_none=True)
     if result.is_error:
-        message = next(
-            (b.text for b in result.content if isinstance(b, TextContent)), "Tool failed."
-        )
-        raise RuntimeError(message[:512])
+        messages = [block.text for block in result.content if isinstance(block, TextContent)]
+        raise RuntimeError("\n".join(messages) if messages else "Tool failed.")
     if result.structured_content is not None:
         return result.structured_content
     if len(result.content) == 1:
@@ -69,13 +67,16 @@ class Bindings:
         try:
             bounded_json(arguments, limits.max_argument_bytes, "Arguments")
             async with self.slots:
-                result = await invoke()
+                try:
+                    result = await invoke()
+                except (RuntimeError, ValueError) as exc:
+                    raise RuntimeError(error_message(exc, limits.max_result_bytes)) from None
+                except Exception:
+                    raise RuntimeError("The operation failed.") from None
             bounded_json(result, limits.max_result_bytes, "Result")
             return result
-        except (RuntimeError, ValueError) as exc:
-            raise RuntimeError(str(exc)[:512]) from None
-        except Exception:
-            raise RuntimeError("The operation failed.") from None
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from None
         finally:
             self.active.discard(task)
 
