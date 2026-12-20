@@ -802,6 +802,7 @@ const page = {
   agentEndpoint: document.getElementById("agent-endpoint"),
   agentHeadersField: document.getElementById("agent-headers-field"),
   agentHeaders: document.getElementById("agent-headers"),
+  agentTools: document.getElementById("agent-tools"),
   agentResources: document.getElementById("agent-resources"),
   agentResourcesField: document.getElementById("agent-resources-field"),
   agentPrompts: document.getElementById("agent-prompts"),
@@ -908,8 +909,12 @@ function resetAgentResources() {
   const disabled = document.documentElement.dataset.resourceTools === "false";
   page.agentResourcesField.hidden = disabled;
   page.agentPromptsField.hidden = disabled;
-  page.agentResources.value = agentResourceDefaults(page.agentMethod.value).join(",");
-  page.agentPrompts.value = agentPromptDefaults(page.agentMethod.value).join(",");
+  if (!agentConnection || !page.agentResources.value.startsWith("code")) {
+    page.agentResources.value = agentResourceDefaults(page.agentMethod.value).join(",");
+  }
+  if (!agentConnection || !page.agentPrompts.value.startsWith("code")) {
+    page.agentPrompts.value = agentPromptDefaults(page.agentMethod.value).join(",");
+  }
   page.agentExtensions.value = agentExtensionsDefault(page.agentMethod.value);
 }
 
@@ -940,6 +945,7 @@ function renderAgentSetup() {
       level: page.agentLevel.value,
       name: page.agentName.value,
       headers: page.agentHeaders.checked ? agentConnection.headers : {},
+      toolMode: endpointOptions.properties.tools ? page.agentTools?.value : undefined,
       resourceTools: document.documentElement.dataset.resourceTools !== "false",
       promptModes: page.agentPrompts ? page.agentPrompts.value.split(",") : undefined,
       extensions: page.agentExtensions ? page.agentExtensions.value : undefined,
@@ -988,6 +994,14 @@ function openAgentSetup() {
     const headers = credentials.endpoint === ConsoleCredentials.scope(url.href)
       ? credentials.forEndpoint(url.href) : saved.forEndpoint(url.href);
     agentConnection = {url: url.href, headers};
+    if (page.agentTools && endpointOptions.properties.tools) {
+      const tools = url.searchParams.getAll("tools");
+      page.agentTools.value = tools.length === 1 ? tools[0] : "";
+      for (const [name, field] of [["resources", page.agentResources], ["prompts", page.agentPrompts]]) {
+        const modes = url.searchParams.getAll(name);
+        if (modes.includes("code")) field.value = modes.includes("native") ? "code,native" : "code";
+      }
+    }
     page.agentName.value = agentNames.get(agentNameKey(url)) ?? defaultAgentName(url);
     page.agentEndpoint.textContent = url.href;
     page.agentHeadersField.hidden = !Object.keys(headers).length;
@@ -1000,6 +1014,14 @@ function openAgentSetup() {
 
 function setupAgentDialog() {
   if (!page.addAgent || !page.agentSetup) return;
+  if (page.agentTools && endpointOptions.properties.tools) {
+    page.agentTools.parentElement.hidden = false;
+    page.agentTools.onchange = renderAgentSetup;
+    for (const field of [page.agentResources, page.agentPrompts]) {
+      field.add(new Option("Code Mode", "code"));
+      field.add(new Option("Code Mode + native", "code,native"));
+    }
+  }
   page.addAgent.onclick = openAgentSetup;
   page.agentMethod.onchange = () => {
     resetAgentResources();
@@ -2790,7 +2812,6 @@ function markTraffic() {
 function start() {
   if (page.serverTitle) page.serverTitle.onclick = () => showServerInstructions();
   setupAuthentication();
-  setupAgentDialog();
   Object.keys(REVISIONS).forEach((version) => {
     const option = element("option", null, version);
     option.value = version;
@@ -2802,6 +2823,7 @@ function start() {
 
   configuredEndpoint = new URL(document.documentElement.dataset.endpoint || "/mcp", location.origin);
   setupEndpoints();
+  setupAgentDialog();
   page.endpoint.value = rememberedEndpoint() || configuredEndpoint.pathname + configuredEndpoint.search;
   if (!rememberedEndpoint() && endpointDeclarations.length) {
     page.endpointSelect.value = "0";

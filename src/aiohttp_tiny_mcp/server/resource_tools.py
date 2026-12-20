@@ -64,8 +64,8 @@ def resource_modes(registry: Registry, request: RequestLike) -> frozenset[str]:
 
         return request.resource_modes if isinstance(request, StdioRequest) else NATIVE
     modes = frozenset(request.query.getall("resources", ["native"]))
-    if not modes <= {"native", "tool"}:
-        raise web.HTTPBadRequest(text="resources must be native or tool")
+    if not modes <= {"native", "tool", "code"}:
+        raise web.HTTPBadRequest(text="resources must be native, tool or code")
     return modes
 
 
@@ -93,7 +93,7 @@ def prompt_modes(registry: Registry, request: RequestLike) -> frozenset[str]:
 
     `native` gives the prompt methods, `resource` gives prompt addresses in the
     resource catalogue, and `tool` gives the prompt tools. Without a value, the
-    form is native.
+    form is native. The code form keeps prompts inside Code Mode.
     """
     if not registry.resource_tools:
         return NATIVE
@@ -102,16 +102,20 @@ def prompt_modes(registry: Registry, request: RequestLike) -> frozenset[str]:
 
         return request.prompt_modes if isinstance(request, StdioRequest) else NATIVE
     modes = frozenset(request.query.getall("prompts", ["native"]))
-    if not modes <= {"native", "resource", "tool"}:
-        raise web.HTTPBadRequest(text="prompts must be native, resource or tool")
+    if not modes <= {"native", "resource", "tool", "code"}:
+        raise web.HTTPBadRequest(text="prompts must be native, resource, tool or code")
     return modes
 
 
 def check_options(registry: Registry, request: RequestLike) -> None:
     """Refuse a connection whose form options have an unknown value."""
-    tool_modes(registry, request)
-    resource_modes(registry, request)
-    prompt_modes(registry, request)
+    tools = tool_modes(registry, request)
+    resources = resource_modes(registry, request)
+    prompts = prompt_modes(registry, request)
+    if ("code" in resources or "code" in prompts) and (
+        registry.code_mode is None or "code" not in tools
+    ):
+        raise web.HTTPBadRequest(text="The code interface requires Code Mode")
     extensions_option(request)
 
 
@@ -126,6 +130,8 @@ def request_capabilities(
         caps.pop("resources", None)
     if "native" not in prompts:
         caps.pop("prompts", None)
+    if "native" not in resources and "native" not in prompts and "code" in prompts:
+        caps.pop("completions", None)
     if "resource" in prompts and registry.prompts and "native" in resources:
         caps.setdefault("resources", {})
     if ("tool" in resources and registry.resource_tool_specs) or (

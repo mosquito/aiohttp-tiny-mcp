@@ -52,6 +52,7 @@ const localStorage = {
 const credentials = new ConsoleCredentials();
 const configuredEndpoint = new URL('/mcp', location.origin);
 let endpointDeclarations = [];
+const endpointOptions = {properties: {}};
 page.serverTitle.textContent = 'Workspace console';
 page.endpoint.value = '/mcp';
 """

@@ -374,6 +374,7 @@ def create_app(
     setup_observe(app, store, jwt_secret, dispatcher.feed)
     Console(
         title="MCP Chat",
+        code_mode=True,
         description="Inspect chat tools, resources, and notifications.",
         endpoints=[
             ConsoleEndpoint(

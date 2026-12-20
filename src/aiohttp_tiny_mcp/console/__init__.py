@@ -87,10 +87,22 @@ EXTENSION_OPTIONS: dict[str, Any] = {
 }
 
 
-def built_in_options(*, resource_tools: bool) -> dict[str, Any]:
+def built_in_options(*, resource_tools: bool, code_mode: bool = False) -> dict[str, Any]:
     """Give the schema properties of the query options that each endpoint reads."""
     options = {**RESOURCE_OPTIONS, **EXTENSION_OPTIONS} if resource_tools else EXTENSION_OPTIONS
-    return deepcopy(options)
+    options = deepcopy(options)
+    if code_mode:
+        options["tools"] = {
+            "title": "Tools",
+            "type": "string",
+            "enum": ["native", "code"],
+            "description": "Select native tools or Code Mode. Leave empty for both.",
+        }
+        if resource_tools:
+            for name in RESOURCE_OPTIONS:
+                options[name]["enum"].append("code")
+                options[name]["description"] += " Select code for access only in Code Mode."
+    return options
 
 
 @dataclass(frozen=True)
@@ -103,7 +115,7 @@ class ConsoleEndpoint:
     auth: Sequence[Literal["none", "basic", "bearer", "query", "custom", "oauth"]] | None = None
     server_name: str | None = None
 
-    def definition(self, *, resource_tools: bool = True) -> dict[str, Any]:
+    def definition(self, *, resource_tools: bool = True, code_mode: bool = False) -> dict[str, Any]:
         """Return validated, JSON-compatible endpoint metadata.
 
         The query fields of the application come first. The options that the
@@ -156,7 +168,7 @@ class ConsoleEndpoint:
             for name, property_schema in schema["properties"].items():
                 check_query_property(property_schema, name)
         declared = schema["properties"]
-        options = built_in_options(resource_tools=resource_tools)
+        options = built_in_options(resource_tools=resource_tools, code_mode=code_mode)
         schema = {
             **schema,
             "properties": {
@@ -187,10 +199,12 @@ class Console:
         oauth_client_id: str | None = None,
         endpoints: Sequence[ConsoleEndpoint] | None = None,
         resource_tools: bool = True,
+        code_mode: bool = False,
     ) -> None:
         self.endpoints = tuple(endpoints or ())
         self.endpoint_definitions = [
-            endpoint.definition(resource_tools=resource_tools) for endpoint in self.endpoints
+            endpoint.definition(resource_tools=resource_tools, code_mode=code_mode)
+            for endpoint in self.endpoints
         ]
         paths = [endpoint.path for endpoint in self.endpoints]
         if len(paths) != len(set(paths)):
@@ -206,6 +220,7 @@ class Console:
         self.variables = dict(variables or {})
         self.oauth_client_id = oauth_client_id
         self.resource_tools = resource_tools
+        self.code_mode = code_mode
 
     def substitutions(self, base: str) -> dict[str, str]:
         return {
@@ -214,7 +229,9 @@ class Console:
             "ENDPOINT_OPTIONS": json.dumps(
                 {
                     "type": "object",
-                    "properties": built_in_options(resource_tools=self.resource_tools),
+                    "properties": built_in_options(
+                        resource_tools=self.resource_tools, code_mode=self.code_mode
+                    ),
                 }
             ),
             "BASE": base,

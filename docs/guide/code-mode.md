@@ -145,6 +145,18 @@ Native mode hides the Code Mode resources. Code mode keeps the permitted
 inner tools available. These options control presentation. Use permissions
 and filters to restrict access.
 
+To expose only one tool, use
+`/mcp?tools=code&resources=code&prompts=code`. On stdio, pass
+`tools="code", resources="code", prompts="code"`. Keep the resource
+interfaces enabled in the registry. The client can still use
+`sandbox.guide()`, `resources.read()` and `prompts.get()` inside a program.
+
+Select each form independently. For example, `resources=code` hides the
+native resource interface and its helper tools. Add `resources=native`
+to keep native access. The code form requires an available `code_mode` tool.
+Use `Console(code_mode=True)` to show these choices in Authentication and
+Add agent.
+
 Accept `text/event-stream` for HTTP program calls. Use `Endpoint.setup` or
 `Endpoint.app` for automatic shutdown. If you install routes manually, call
 `await registry.aclose()` when the server stops.

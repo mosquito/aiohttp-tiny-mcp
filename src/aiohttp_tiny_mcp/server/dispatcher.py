@@ -245,10 +245,17 @@ class Dispatcher:
             )
         ):
             return Failure(FailureKind.UNKNOWN_METHOD, "native resources are disabled for this URL")
-        if operation in {Operation.LIST_PROMPTS, Operation.GET_PROMPT} and (
-            "native" not in prompt_modes(self.registry, ex.request)
-        ):
-            return Failure(FailureKind.UNKNOWN_METHOD, "native prompts are disabled for this URL")
+        prompt_completion = (
+            operation is Operation.COMPLETE
+            and isinstance(ex.call.params, CompleteParams)
+            and ex.call.params.ref.type == "ref/prompt"
+        )
+        if operation in {Operation.LIST_PROMPTS, Operation.GET_PROMPT} or prompt_completion:
+            forms = prompt_modes(self.registry, ex.request)
+            if "native" not in forms and (not prompt_completion or "code" in forms):
+                return Failure(
+                    FailureKind.UNKNOWN_METHOD, "native prompts are disabled for this URL"
+                )
         match operation:
             case Operation.DESCRIBE:
                 return await self.describe(ex)
