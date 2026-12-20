@@ -141,7 +141,7 @@ async def test_two_rounds_across_nodes(new_store, size):
     assert writes == [1]
 
 
-@pytest.mark.parametrize("adapter", ["2026-07-28", "2025-03-26"])
+@pytest.mark.parametrize("adapter", ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"])
 async def test_client_answers(adapter):
     writes = []
     async with connect(server(writes), adapter=adapter, answers={"First": None, "Second": {}}) as c:

@@ -49,7 +49,7 @@ class ChildExchange(Exchange):
     async def push(
         self, key: str, request: InputRequest, *, timeout: float | None = None
     ) -> Mapping[str, Any]:
-        raise NeedInput({})
+        raise NeedInput({key: request})
 
 
 class Operations(Dispatcher):
@@ -124,11 +124,12 @@ class Operations(Dispatcher):
         child.sse = parent.sse
         outcome = await self.run(child)
         if isinstance(outcome, NeedsInput):
+            asked = NeedInput(outcome.requests)
             if (
                 parent.call.target == "code_mode"
-                and parent.adapter.carries_state
+                and (parent.adapter.carries_state or self.pushable(child, asked))
                 and outcome.requests
-                and not self.undeclared(child, NeedInput(outcome.requests))
+                and not self.undeclared(child, asked)
             ):
                 saved = PendingCall(
                     operation=operation,

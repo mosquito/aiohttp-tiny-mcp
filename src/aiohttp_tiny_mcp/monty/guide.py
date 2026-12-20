@@ -69,6 +69,7 @@ interpreter allocations. Host functions run outside that limit.
 
 Catch `ToolError` around a failed operation. This name is an alias for
 `RuntimeError`. If a call needs input, answer through the client. A reply
-resumes the program. Send each reply once. A duplicate can repeat writes.
+resumes the program. Waiting for input does not use program time.
+Send each reply once. A duplicate can repeat writes.
 Errors and timeouts do not undo writes. Check the result before you retry.
 """

@@ -48,6 +48,9 @@ def context(ex: Exchange, bindings: Bindings) -> dict[str, Any]:
 async def restore(ex: Exchange, bindings: Bindings) -> Checkpoint | None:
     if ex.state is None and not ex.call.answers and not ex.call.actions:
         return None
+    if isinstance(ex.state, Checkpoint):
+        # Only the stream dispatcher can supply a live checkpoint.
+        return ex.state
     invalid = ValueError("Invalid Code Mode request state.")
     if not ex.adapter.carries_state or not isinstance(ex.state, dict):
         raise invalid
@@ -78,6 +81,9 @@ async def restore(ex: Exchange, bindings: Bindings) -> Checkpoint | None:
 
 async def suspend(ex: Exchange, bindings: Bindings, saved: Checkpoint) -> NeedInput:
     limits = bindings.mode.limits
+    requests = saved.requests()
+    if not ex.adapter.can_ask and bindings.ops.pushable(ex, NeedInput(requests)):
+        return NeedInput(requests, saved)
     state = {
         "context": context(ex, bindings),
         "engine": "monty",
@@ -88,7 +94,7 @@ async def suspend(ex: Exchange, bindings: Bindings, saved: Checkpoint) -> NeedIn
     limit = 2 * (limits.memory_limit + limits.max_code_bytes)
     bounded_json(state, max(0, limit - len(saved.snapshot)), "Saved program metadata")
     state["snapshot"] = await asyncio.to_thread(gzip.compress, saved.snapshot, compresslevel=5)
-    return NeedInput(saved.requests(), state)
+    return NeedInput(requests, state)
 
 
 async def answer(

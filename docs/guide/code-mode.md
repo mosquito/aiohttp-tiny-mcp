@@ -230,7 +230,17 @@ The client sends the same program with the returned `requestState` and
 the answers in `inputResponses`. The library client does this for you
 when you supply an answer callback.
 
-The program continues at the pending call. Its handler can start again.
+On a connection that supports push, the server sends questions on the
+active stream. The client can send the answer to any node that shares
+the session store and hub. The original node keeps the program in memory
+and releases the worker while it waits. Each question uses
+`ask_timeout_seconds`. A timeout gives the handler a cancel action.
+A disconnected stream cannot resume on another node.
+
+If the client cannot answer, a handler can supply a default to `ex.ask`.
+Without a default, try a direct call if the endpoint exposes the operation.
+
+In both modes the program continues at the pending call. Its handler can start again.
 Put irreversible work in that handler after its last question. Send each
 reply once. If two nodes receive the same reply at the same time, both
 can continue the program and repeat writes after the pause.
