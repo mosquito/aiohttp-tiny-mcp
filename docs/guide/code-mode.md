@@ -231,6 +231,7 @@ or `request_state_ttl_seconds`, whichever is shorter. Waiting for a reply
 does not use or reset the remaining execution time.
 
 Finish pending calls before you upgrade Monty. Code Mode checks the exact
-version before it loads a snapshot. A different version rejects the reply,
-even if it can read the same snapshot format. Check for earlier writes
+version before it loads a snapshot. If the versions differ, the server
+returns `sandbox killed` and deletes the snapshot. This also applies to
+patch releases with the same snapshot format. Check for earlier writes
 before you start a new program.

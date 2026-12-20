@@ -17,7 +17,7 @@ from aiohttp_tiny_mcp import (
 )
 from aiohttp_tiny_mcp.testing import connect, over_http
 
-pytest.importorskip("pydantic_monty")
+monty = pytest.importorskip("pydantic_monty")
 from aiohttp_tiny_mcp.monty import CodeMode  # noqa: E402
 
 
@@ -154,6 +154,7 @@ async def test_invalid_resume(failure):
         record = await store.get(key)
         state = record.data["payload"]
         if failure == "version":
+            assert state["context"]["version"] == monty.__version__
             state["context"]["version"] = "0.0.0"
         elif failure == "snapshot":
             state["checkpoint"]["snapshot"] = "broken!"
@@ -167,7 +168,14 @@ async def test_invalid_resume(failure):
                 await client.call_tool("code_mode", args, **kwargs)
         else:
             result = await client.call_tool("code_mode", args, **kwargs)
-            assert result.is_error and "Invalid Code Mode" in result.content[0].text
+            assert result.is_error
+            if failure == "version":
+                assert result.content[0].text == "sandbox killed"
+                assert await store.get(key) is None
+                with pytest.raises(ClientError, match="requestState"):
+                    await client.call_tool("code_mode", args, **kwargs)
+            else:
+                assert "Invalid Code Mode" in result.content[0].text
     assert writes == [1]
 
 

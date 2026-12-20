@@ -49,7 +49,10 @@ def restore(ex: Exchange, bindings: Bindings) -> Checkpoint | None:
     invalid = ValueError("Invalid Code Mode request state.")
     if not ex.adapter.carries_state or not isinstance(ex.state, dict):
         raise invalid
-    if ex.state.get("context") != context(ex, bindings):
+    stored = ex.state.get("context")
+    if isinstance(stored, dict) and stored.get("version") != monty.__version__:
+        raise ValueError("sandbox killed")
+    if stored != context(ex, bindings):
         raise invalid
     try:
         saved = Checkpoint.model_validate(ex.state["checkpoint"])
