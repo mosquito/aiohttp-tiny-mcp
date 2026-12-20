@@ -78,9 +78,14 @@ Import `sandbox` in the program. Call `sandbox.modules()`, `sandbox.tools()`,
 `sandbox.search("temperature")` to find entries. Use
 `sandbox.describe("tools.read")` for a signature and description.
 Enum arguments show the accepted values as `Literal` choices. If a tool
-declares an output schema, its entry also includes `returns`. This field
-shows the result fields and one level of nested objects. The
-`code-mode://tools` resource contains the same entries.
+declares an output schema, its entry also includes `returns`. It shows all
+top-level fields and one level of nested object fields. A list does not use
+an object level. For example, `{items: list[{id: int, title: str}]}` tells
+you which fields to read from each item. The catalogue keeps full descriptions
+and uses the same depth for wide and narrow results. The configured byte
+limits apply to the complete result of a sandbox call.
+
+The `code-mode://tools` resource contains the same entries.
 Monty implements a subset of Python. For example, check
 `sandbox.describe("statistics")` before you select a function.
 
