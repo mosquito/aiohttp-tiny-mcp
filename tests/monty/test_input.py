@@ -116,7 +116,17 @@ async def test_client_answers(adapter):
 
 @pytest.mark.parametrize(
     "failure",
-    ["expired", "arguments", "owner", "scopes", "snapshot", "limits", "missing", "no_reply"],
+    [
+        "expired",
+        "arguments",
+        "owner",
+        "scopes",
+        "snapshot",
+        "limits",
+        "version",
+        "missing",
+        "no_reply",
+    ],
 )
 async def test_invalid_resume(failure):
     now = 0
@@ -143,7 +153,9 @@ async def test_invalid_resume(failure):
         key = registry.request_state.key(asked["requestState"])
         record = await store.get(key)
         state = record.data["payload"]
-        if failure == "snapshot":
+        if failure == "version":
+            state["context"]["version"] = "0.0.0"
+        elif failure == "snapshot":
             state["checkpoint"]["snapshot"] = "broken!"
         else:
             state["context"]["limits"]["max_calls"] = 100
@@ -157,3 +169,20 @@ async def test_invalid_resume(failure):
             result = await client.call_tool("code_mode", args, **kwargs)
             assert result.is_error and "Invalid Code Mode" in result.content[0].text
     assert writes == [1]
+
+
+@pytest.mark.parametrize(("ttl", "expires"), [(600, 60), (5, 5)])
+async def test_snapshot_expiry(ttl, expires):
+    now = 0
+    store = MemorySessionStore(clock=lambda: now)
+    registry = server([], session_store=store, request_state_ttl_seconds=ttl)
+    async with connect(registry) as client:
+        program = await client.call_tool("code_mode", PROGRAM)
+        direct = await client.call_tool("confirm", {"name": "item"})
+        key = registry.request_state.key(program["requestState"])
+        now = expires - 1
+        assert await store.get(key) is not None
+        now = expires
+        assert await store.get(key) is None
+        other = await store.get(registry.request_state.key(direct["requestState"]))
+        assert (other is not None) == (ttl > expires)

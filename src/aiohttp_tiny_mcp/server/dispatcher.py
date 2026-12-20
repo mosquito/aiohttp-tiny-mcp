@@ -107,6 +107,7 @@ def refusal(spec: ToolSpec, principal: Principal | None) -> str | None:
 
 
 PUSH_ASK_ROUNDS = 8
+SNAPSHOT_TTL_SECONDS = 60
 
 Entry = TypeVar("Entry")
 
@@ -142,7 +143,14 @@ class Dispatcher:
             outcome = Failure(FailureKind.INTERNAL, failure_text(e))
 
         if isinstance(outcome, NeedsInput):
-            outcome = await protect_request_state(ex.call, outcome, self.request_state)
+            states = self.request_state
+            if (
+                self.registry.code_mode is not None
+                and operation is Operation.CALL_TOOL
+                and ex.call.target == "code_mode"
+            ):
+                states = RequestStates(states.store, min(states.ttl_seconds, SNAPSHOT_TTL_SECONDS))
+            outcome = await protect_request_state(ex.call, outcome, states)
         if resumed is not None:
             await self.request_state.drop(resumed)
         return outcome
