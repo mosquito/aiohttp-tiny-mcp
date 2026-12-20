@@ -1,11 +1,21 @@
 import json
 import re
+from enum import Enum
+from typing import Annotated, Literal
 
 import pytest
-from pydantic import BaseModel
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
-from aiohttp_tiny_mcp import Authorization, Client, ClientError, Principal, Registry, StaticVerifier
-from aiohttp_tiny_mcp.testing import serving
+from aiohttp_tiny_mcp import (
+    Authorization,
+    Client,
+    ClientError,
+    Principal,
+    Registry,
+    StaticVerifier,
+    Text,
+)
+from aiohttp_tiny_mcp.testing import connect, serving
 
 pytest.importorskip("pydantic_monty")
 from aiohttp_tiny_mcp.monty import CodeMode  # noqa: E402
@@ -17,6 +27,58 @@ class Empty(BaseModel):
 
 class Reading(BaseModel):
     sensor: str
+
+
+async def test_tool_signatures_and_results():
+    class Status(str, Enum):
+        OPEN = "open"
+        DONE = "done"
+
+    class Update(BaseModel):
+        volumes: list[Annotated[str, StringConstraints(pattern="^[a-z]+$")]] = Field(
+            default_factory=list
+        )
+        expected: Annotated[str, Field(pattern="^[a-z]+$"), AfterValidator(str.strip)] | None
+        body: Text | None = None
+        status: Status | None = None
+        mode: Literal["check", "apply"] = "check"
+
+    class Item(BaseModel):
+        id: int
+        status: Status
+        reading: Reading
+
+    class Result(BaseModel):
+        items: list[Item]
+        cursor: int | None
+
+    registry = Registry("test", "1", extensions=[CodeMode()])
+
+    @registry.tool
+    async def update(args: Update) -> Result:
+        return Result(items=[], cursor=None)
+
+    @registry.tool
+    async def echo(args: Reading) -> str:
+        return args.sensor
+
+    async with connect(registry) as client:
+        resource = await client.read_resource("code-mode://tools")
+        entries = {item["name"]: item for item in json.loads(resource.contents[0].text)}
+        code = 'import sandbox\nsandbox.describe("tools.update")'
+        reply = await client.call_tool("code_mode", {"code": code})
+
+    assert reply.structured_content == entries["update"]
+    assert entries["update"]["signature"] == (
+        "await tools.update(volumes: list[str] = ..., expected: str | None, "
+        "body: str | None = ..., status: Literal['open', 'done'] | None = ..., "
+        "mode: Literal['check', 'apply'] = ...)"
+    )
+    assert entries["update"]["returns"] == (
+        "{items: list[{id: int, status: Literal['open', 'done'], reading: dict}], "
+        "cursor: int | None}"
+    )
+    assert "returns" not in entries["echo"]
 
 
 async def test_guide_from_tool_and_resource():
