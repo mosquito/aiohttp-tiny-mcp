@@ -12,7 +12,8 @@ the handler. See [How the server fits together](../pieces.md).
 **Write the handler so it can run again.** Some revisions keep the original call
 open; others end it with a question and restart the handler when the client
 answers. Keep irreversible work after the final question. Python local variables
-are not saved automatically; explicit state is covered below.
+in the handler do not survive a restart. Use [explicit state](#carrying-state-between-the-calls)
+to keep a value.
 
 <!-- name: async test_asking; fixtures: serve -->
 ```python
@@ -76,6 +77,26 @@ between.
 The first call returns an ordinary result whose text says what is needed, and
 the answers come back as two extra tool arguments. See
 [Asking where the protocol cannot](../reference/revisions.md#asking-where-the-protocol-cannot).
+
+## Questions inside Code Mode
+
+A tool, prompt or resource handler can use the same `ex.ask` call when
+the program calls it through `code_mode`. The client answers the question
+on the outer call. Code Mode saves the program variables and the results
+of completed calls. The handler that asked the question can start again,
+even with push. Put writes after its final question.
+
+- **MRTR.** Send the same program, the latest `requestState` and the
+  answers to any node that shares the snapshot store. That node resumes
+  the program. Use the keys from `inputRequests`, even if the handler
+  uses a simple key such as `confirm`.
+- **Push.** Keep the original stream open. Any node can receive the
+  reply. The shared hub delivers it to the node that runs the program.
+
+Waiting for the user does not use program time. The snapshot can still
+expire, and a pushed question can time out. See
+[Code Mode on multiple nodes](code-mode.md#run-code-mode-on-multiple-nodes)
+for the limits and a working example.
 
 ## Asking for data, not just agreement
 
@@ -219,9 +240,10 @@ async with Client(url, AdapterSet.default().by_version["2025-11-25"]) as client:
 assert result.content[0].text == "defaulted to decline"
 ```
 
-Without a default, a missing elicitation capability produces an error with
+For a direct call without a default, a missing elicitation capability produces an error with
 `data.requiredCapabilities`. The code is `-32021` on `2026-07-28` and
-`-32603` on the two revisions that push questions.
+`-32603` on the two revisions that push questions. In Code Mode, the
+program can catch `ToolError` when the client cannot answer.
 
 ## Several questions
 
