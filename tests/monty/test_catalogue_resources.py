@@ -29,6 +29,24 @@ class Reading(BaseModel):
     sensor: str
 
 
+async def test_catalogue_keeps_the_full_description():
+    registry = Registry("test", "1", extensions=[CodeMode()])
+    description = "Read the sensor. " * 40 + "Check the timestamp before use."
+
+    @registry.tool(description=description)
+    async def read(args: Reading):
+        return args.sensor
+
+    async with connect(registry) as client:
+        resource = await client.read_resource("code-mode://tools")
+        code = 'import sandbox\n[sandbox.describe("tools.read"), sandbox.search("timestamp")]'
+        reply = await client.call_tool("code_mode", {"code": code})
+
+    entry, matches = reply.structured_content
+    assert entry["description"] == description
+    assert matches == [entry] == json.loads(resource.contents[0].text)
+
+
 async def test_tool_signatures_and_results():
     class Status(str, Enum):
         OPEN = "open"
