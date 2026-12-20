@@ -2,6 +2,7 @@ import json
 import re
 from enum import Enum
 from typing import Annotated, Literal
+from unittest.mock import patch
 
 import pytest
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
@@ -18,7 +19,7 @@ from aiohttp_tiny_mcp import (
 from aiohttp_tiny_mcp.testing import connect, serving
 
 pytest.importorskip("pydantic_monty")
-from aiohttp_tiny_mcp.monty import CodeMode  # noqa: E402
+from aiohttp_tiny_mcp.monty import CodeMode, catalogue  # noqa: E402
 
 
 class Empty(BaseModel):
@@ -81,11 +82,13 @@ async def test_tool_signatures_and_results():
         return args.sensor
 
     async with connect(registry) as client:
-        resource = await client.read_resource("code-mode://tools")
-        entries = {item["name"]: item for item in json.loads(resource.contents[0].text)}
-        code = 'import sandbox\nsandbox.describe("tools.update")'
-        reply = await client.call_tool("code_mode", {"code": code})
+        with patch.object(catalogue, "return_type", wraps=catalogue.return_type) as render:
+            resource = await client.read_resource("code-mode://tools")
+            code = 'import sandbox\nsandbox.describe("tools.update")'
+            reply = await client.call_tool("code_mode", {"code": code})
+            render.assert_called_once()
 
+    entries = {item["name"]: item for item in json.loads(resource.contents[0].text)}
     assert reply.structured_content == entries["update"]
     assert entries["update"]["signature"] == (
         "await tools.update(volumes: list[str] = ..., expected: str | None, "
@@ -93,10 +96,56 @@ async def test_tool_signatures_and_results():
         "mode: Literal['check', 'apply'] = ...)"
     )
     assert entries["update"]["returns"] == (
-        "{items: list[{id: int, status: Literal['open', 'done'], reading: dict}], "
+        "{items: list[{id: int, status: Literal['open', 'done'], reading: {sensor: str}}], "
         "cursor: int | None}"
     )
     assert "returns" not in entries["echo"]
+
+
+async def test_shared_and_recursive_result_types():
+    class Task(BaseModel):
+        id: int
+        title: str
+
+    class Section(BaseModel):
+        count: int
+        items: list[Task]
+
+    class Board(BaseModel):
+        ready: Section
+        claimed: Section
+
+    Key = Annotated[str, StringConstraints(pattern="^[a-z]+$")]
+
+    class Tree(BaseModel):
+        value: tuple[int, dict[Key, Reading]]
+        children: list["Tree"]
+
+    registry = Registry("test", "1", extensions=[CodeMode()])
+
+    @registry.tool
+    async def board(args: Empty) -> Board:
+        section = Section(count=0, items=[])
+        return Board(ready=section, claimed=section)
+
+    @registry.tool
+    async def tree(args: Empty) -> Tree:
+        return Tree(value=(1, {"site": Reading(sensor="north")}), children=[])
+
+    async with connect(registry) as client:
+        resource = await client.read_resource("code-mode://tools")
+        code = 'import sandbox\n[sandbox.describe("tools.board"), sandbox.describe("tools.tree")]'
+        reply = await client.call_tool("code_mode", {"code": code})
+
+    assert reply.structured_content == json.loads(resource.contents[0].text)
+    board_entry, tree_entry = reply.structured_content
+    assert board_entry["returns"] == (
+        "{ready: Section, claimed: Section}\n"
+        "type Section = {count: int, items: list[{id: int, title: str}]}"
+    )
+    assert tree_entry["returns"] == (
+        "Tree\ntype Tree = {value: [int, dict[str, {sensor: str}]], children: list[Tree]}"
+    )
 
 
 async def test_function_signature():

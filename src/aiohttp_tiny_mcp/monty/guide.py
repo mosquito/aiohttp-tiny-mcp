@@ -17,8 +17,8 @@ import sandbox
 
 Use `sandbox.search("sensor")` to find entries. For signatures and descriptions,
 call `sandbox.describe("tools.read")` with a qualified name, resource URI
-or module name. If a tool declares an output schema, `returns` shows its result
-fields and one level of nested fields, including list items.
+or module name. If a tool declares an output schema, `returns` shows all nested
+fields. The `type` lines describe shared and recursive types. Do not run them.
 Missing entries return `None`. Only part of the Python
 standard library is available.
 

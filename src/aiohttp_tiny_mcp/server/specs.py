@@ -173,6 +173,7 @@ class ToolSpec(Model):
     #: the schema once instead of once per request. `None` means the revision
     #: hides the tool. `Adapter.describe_tool` owns this cache.
     _described: dict[str, ToolDef | None] = PrivateAttr(default_factory=dict)
+    _code_mode_returns: str | None = PrivateAttr(default=None)
     _with_task_tools: ToolSpec | None = PrivateAttr(default=None)
 
     @property
@@ -253,6 +254,7 @@ class ToolSpec(Model):
                 }
             )
             spec._described = {}
+            spec._code_mode_returns = None
             self._with_task_tools = spec
         return self._with_task_tools
 

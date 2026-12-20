@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import keyword
-from collections.abc import Iterable, Mapping
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping
 from enum import Enum
-from functools import cached_property
+from functools import cached_property, lru_cache
 from inspect import formatannotation
 from types import MappingProxyType, NoneType, SimpleNamespace, UnionType
 from typing import TYPE_CHECKING, Any, Literal, Union, get_args, get_origin, get_type_hints
@@ -57,7 +58,8 @@ def argument_type(hint: Any) -> str:
     return formatannotation(hint)
 
 
-def arguments(model: type[BaseModel]) -> list[str]:
+@lru_cache
+def arguments(model: type[BaseModel]) -> tuple[str, ...]:
     # Pydantic has already resolved local names and generic parameters.
     annotations = {name: field.annotation for name, field in model.model_fields.items()}
     hints = get_type_hints(SimpleNamespace(__annotations__=annotations))
@@ -65,51 +67,68 @@ def arguments(model: type[BaseModel]) -> list[str]:
     for name, field in model.model_fields.items():
         key = field.alias or name
         if not attribute(key):
-            return ["**kwargs"]
+            return ("**kwargs",)
         suffix = "" if field.is_required() else " = ..."
         result.append(f"{key}: {argument_type(hints[name])}{suffix}")
-    return result
+    return tuple(result)
 
 
-def return_type(
-    node: dict[str, Any] | bool,
-    definitions: dict[str, Any],
-    levels: int,
-    seen: frozenset[str] = frozenset(),
-) -> str:
-    """Show the JSON values a program can use. Limit the number of object levels."""
-    if isinstance(node, bool):
-        return "Any" if node else "Never"
-    ref = node.get("$ref")
-    if ref:
-        if ref in seen:
-            return "..."
-        target = definitions.get(ref.removeprefix("#/$defs/"), {})
-        return return_type(target, definitions, levels, seen | {ref})
-    if "const" in node:
-        return f"Literal[{node['const']!r}]"
-    if "enum" in node:
-        return literal(node["enum"])
-    choices = node.get("anyOf") or node.get("oneOf")
-    if choices:
-        return " | ".join(return_type(item, definitions, levels, seen) for item in choices)
-    kind = node.get("type")
-    if isinstance(kind, list):
-        return " | ".join(JSON_TYPES.get(item, "Any") for item in kind)
-    if kind == "array":
-        return f"list[{return_type(node.get('items', {}), definitions, levels, seen)}]"
-    if kind == "object":
-        properties = node.get("properties")
-        if levels and properties:
-            fields = (
-                f"{key}: {return_type(value, definitions, levels - 1, seen)}"
-                for key, value in properties.items()
-            )
-            return "{" + ", ".join(fields) + "}"
-        values = node.get("additionalProperties")
-        if isinstance(values, dict):
-            return f"dict[str, {return_type(values, definitions, levels, seen)}]"
-    return JSON_TYPES.get(kind, "Any")
+def references(node: Any) -> Iterator[str]:
+    """Find references in the schema without following them."""
+    if isinstance(node, dict):
+        if isinstance(ref := node.get("$ref"), str):
+            yield ref
+        for value in node.values():
+            yield from references(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from references(item)
+
+
+def return_type(schema: dict[str, Any]) -> str:
+    """Expand single references and name shared or recursive types."""
+    definitions = schema.get("$defs", {})
+    counts = Counter(references(schema)) if definitions else {}
+    shared = {key: value for key, value in definitions.items() if counts[f"#/$defs/{key}"] > 1}
+
+    def render(node: dict[str, Any] | bool) -> str:
+        if isinstance(node, bool):
+            return "Any" if node else "Never"
+        if ref := node.get("$ref"):
+            if not ref.startswith("#/$defs/"):
+                return "Any"
+            name = ref.removeprefix("#/$defs/")
+            return name if name in shared else render(definitions.get(name, {}))
+        if "const" in node:
+            return f"Literal[{node['const']!r}]"
+        if "enum" in node:
+            return literal(node["enum"])
+        choices = node.get("anyOf") or node.get("oneOf")
+        if choices:
+            return " | ".join(map(render, choices))
+        if parts := node.get("allOf"):
+            return " & ".join(map(render, parts))
+        kind = node.get("type")
+        if isinstance(kind, list):
+            return " | ".join(JSON_TYPES.get(item, "Any") for item in kind)
+        if kind == "array":
+            if items := node.get("prefixItems"):
+                return "[" + ", ".join(map(render, items)) + "]"
+            return f"list[{render(node.get('items', {}))}]"
+        if kind == "object":
+            if properties := node.get("properties"):
+                fields = (f"{key}: {render(value)}" for key, value in properties.items())
+                return "{" + ", ".join(fields) + "}"
+            values = list(node.get("patternProperties", {}).values())
+            if isinstance(extra := node.get("additionalProperties"), dict):
+                values.append(extra)
+            if values:
+                return f"dict[str, {' | '.join(map(render, values))}]"
+        return JSON_TYPES.get(kind, "Any")
+
+    lines = [render(schema)]
+    lines.extend(f"type {name} = {render(node)}" for name, node in shared.items())
+    return "\n".join(lines)
 
 
 class Catalogue:
@@ -159,11 +178,12 @@ class Catalogue:
                 call = f"tools.{name}"
             else:
                 call = "tools.call"
-                args.insert(0, repr(name))
+                args = (repr(name), *args)
             add("tools", name, f"await {call}({', '.join(args)})", tool.description)
-            output = tool.output_schema
-            if output is not None:
-                groups["tools"][name]["returns"] = return_type(output, output.get("$defs", {}), 2)
+            if tool.output_schema is not None:
+                if tool._code_mode_returns is None:
+                    tool._code_mode_returns = return_type(tool.output_schema)
+                groups["tools"][name]["returns"] = tool._code_mode_returns
         for spec in (*registry.resources_fixed.values(), *registry.resources_templated):
             address = bindings.resource_address(spec)
             if address is not None:
