@@ -1,3 +1,4 @@
+import gzip
 import json
 
 import pytest
@@ -75,29 +76,68 @@ def reply(asked, result):
     return {"request_state": asked["requestState"], "input_responses": {key: result}}
 
 
-async def test_two_rounds_across_nodes(tmp_path):
-    sqlite = pytest.importorskip("aiohttp_tiny_mcp.storage.sqlite")
+@pytest.fixture(params=["sqlite", "postgres", "redis", "redis-text"])
+def new_store(request, tmp_path):
+    if request.param == "sqlite":
+        sqlite = pytest.importorskip("aiohttp_tiny_mcp.storage.sqlite")
+        return lambda: sqlite.SqliteSessionStore(sqlite.SqliteStorage(tmp_path / "state.db"))
+    if request.param == "postgres":
+        pg = pytest.importorskip("aiohttp_tiny_mcp.storage.postgres")
+        url = request.getfixturevalue("postgres_url")
+        return lambda: pg.PostgresSessionStore(pg.PostgresStorage.from_url(url))
+    redis = pytest.importorskip("aiohttp_tiny_mcp.storage.redis")
+    url = request.getfixturevalue("redis_url")
+
+    def create():
+        client = redis.Redis.from_url(url, decode_responses=request.param == "redis-text")
+        return redis.RedisSessionStore(redis.RedisStorage(client, owned=True))
+
+    return create
+
+
+@pytest.mark.parametrize("size", [0, 1024 * 1024])
+async def test_two_rounds_across_nodes(new_store, size):
     writes = []
+    code = f"buffer = 'x' * {size}\n" + PROGRAM["code"].replace("[item,", "[len(buffer), item,")
 
     async def node(**kwargs):
-        storage = sqlite.SqliteStorage(tmp_path / "state.db")
+        store = new_store()
         try:
-            registry = server(writes, session_store=sqlite.SqliteSessionStore(storage))
+            registry = server(writes, session_store=store)
             async with over_http(registry) as client:
-                result = await client.call_tool("code_mode", PROGRAM, **kwargs)
+                result = await client.call_tool("code_mode", {"code": code}, **kwargs)
+                if "request_state" in kwargs:
+                    previous = registry.request_state.key(kwargs["request_state"])
+                    assert await store.get_snapshot(previous) is None
+                if isinstance(result, dict):
+                    key = registry.request_state.key(result["requestState"])
+                    assert await store.get(key) is None
+                    record = await store.get_snapshot(key)
+                    assert record.engine == "monty"
+                    assert record.engine_version == monty.__version__
+                    assert record.encoding == "gzip"
+                    assert len(gzip.decompress(record.snapshot)) > size
+                    assert "snapshot" not in record.metadata["checkpoint"]
+                    if hasattr(store, "snapshot_key"):
+                        assert 0 < await store.storage.client.ttl(store.snapshot_key(key)) <= 60
                 # The single worker is available while the user decides.
                 other = await client.call_tool("code_mode", {"code": "42"})
                 assert other.structured_content == 42
                 return result
         finally:
-            await storage.close()
+            await store.storage.close()
 
     first = await node()
     assert "checkpoint" not in str(first)
     second = await node(**reply(first, elicit_accept({"x": 1})))
     assert first["requestState"] != second["requestState"]
     result = await node(**reply(second, elicit_cancel()))
-    assert result.structured_content == ["item", ["accept", {"x": 1}, "cancel", "item"], "done"]
+    assert result.structured_content == [
+        size,
+        "item",
+        ["accept", {"x": 1}, "cancel", "item"],
+        "done",
+    ]
     assert writes == [1]
 
 
@@ -122,6 +162,9 @@ async def test_client_answers(adapter):
         "owner",
         "scopes",
         "snapshot",
+        "engine",
+        "encoding",
+        "gzip",
         "limits",
         "version",
         "missing",
@@ -154,10 +197,12 @@ async def test_invalid_resume(failure):
         record = await store.get(key)
         state = record.data["payload"]
         if failure == "version":
-            assert state["context"]["version"] == monty.__version__
-            state["context"]["version"] = "0.0.0"
-        elif failure == "snapshot":
-            state["checkpoint"]["snapshot"] = "broken!"
+            assert state["engine_version"] == monty.__version__
+            state["engine_version"] = "0.0.0"
+        elif failure in ("engine", "encoding", "snapshot"):
+            state[failure] = "broken!"
+        elif failure == "gzip":
+            state["snapshot"] = "YWJj"
         else:
             state["context"]["limits"]["max_calls"] = 100
         assert await store.save(key, record.data, expected_version=record.version, ttl_seconds=60)
@@ -169,7 +214,7 @@ async def test_invalid_resume(failure):
         else:
             result = await client.call_tool("code_mode", args, **kwargs)
             assert result.is_error
-            if failure == "version":
+            if failure in ("engine", "version"):
                 assert result.content[0].text == "sandbox killed"
                 assert await store.get(key) is None
                 with pytest.raises(ClientError, match="requestState"):
@@ -194,3 +239,34 @@ async def test_snapshot_expiry(ttl, expires):
         assert await store.get(key) is None
         other = await store.get(registry.request_state.key(direct["requestState"]))
         assert (other is not None) == (ttl > expires)
+
+
+async def test_expired_snapshot_cleanup(new_store):
+    from uuid import uuid4
+
+    from aiohttp_tiny_mcp.storage.snapshots import Snapshot
+
+    key = uuid4().hex
+    record = Snapshot("monty", monty.__version__, "gzip", {}, gzip.compress(b"test"))
+    store = new_store()
+    try:
+        assert await store.create_snapshot(key, record, 0)
+        assert await store.get_snapshot(key) is None
+        if hasattr(store.storage, "sweep"):
+            assert not await store.create_snapshot(key, record, 60)
+            await store.storage.sweep()
+        assert await store.create_snapshot(key, record, 60)
+        assert await store.get_snapshot(key) == record
+        assert not await store.create_snapshot(key, record, 60)
+    finally:
+        await store.delete_snapshot(key)
+        await store.storage.close()
+
+
+def test_decompression_limit():
+    from aiohttp_tiny_mcp.monty.snapshots import unpack
+
+    compressed = gzip.compress(b"abc")
+    assert unpack(compressed, 3) == b"abc"
+    with pytest.raises(ValueError, match="limit"):
+        unpack(compressed, 2)

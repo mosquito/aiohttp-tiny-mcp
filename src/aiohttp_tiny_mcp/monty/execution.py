@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import inspect
+import zlib
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -15,6 +17,7 @@ from aiohttp_tiny_mcp.server.tasks import stop
 from .bindings import Bindings
 from .dispatch import PendingCall
 from .runtime import Runtime, bounded_json, monty
+from .snapshots import unpack
 
 
 class Checkpoint(BaseModel):
@@ -37,28 +40,31 @@ def context(ex: Exchange, bindings: Bindings) -> dict[str, Any]:
     return {
         "owner": principal.identity if principal else None,
         "scopes": sorted(principal.scopes) if principal else [],
-        "version": monty.__version__,
         "protocol": ex.adapter.version,
         "limits": bindings.mode.limits.model_dump(),
     }
 
 
-def restore(ex: Exchange, bindings: Bindings) -> Checkpoint | None:
+async def restore(ex: Exchange, bindings: Bindings) -> Checkpoint | None:
     if ex.state is None and not ex.call.answers and not ex.call.actions:
         return None
     invalid = ValueError("Invalid Code Mode request state.")
     if not ex.adapter.carries_state or not isinstance(ex.state, dict):
         raise invalid
     stored = ex.state.get("context")
-    if isinstance(stored, dict) and stored.get("version") != monty.__version__:
+    if ex.state.get("engine") != "monty" or ex.state.get("engine_version") != monty.__version__:
         raise ValueError("sandbox killed")
-    if stored != context(ex, bindings):
+    if stored != context(ex, bindings) or ex.state.get("encoding") != "gzip":
         raise invalid
     try:
-        saved = Checkpoint.model_validate(ex.state["checkpoint"])
+        limits = bindings.mode.limits
+        raw = await asyncio.to_thread(
+            unpack, ex.state["snapshot"], 2 * (limits.memory_limit + limits.max_code_bytes)
+        )
+        saved = Checkpoint.model_validate({**ex.state["checkpoint"], "snapshot": raw})
         for pending in saved.pending.values():
             PendingCall.model_validate(pending.state).parameters()
-    except (KeyError, ValueError):
+    except (KeyError, TypeError, ValueError, EOFError, OSError, zlib.error):
         raise invalid from None
     if (
         not saved.pending
@@ -70,11 +76,18 @@ def restore(ex: Exchange, bindings: Bindings) -> Checkpoint | None:
     return saved
 
 
-def suspend(ex: Exchange, bindings: Bindings, saved: Checkpoint) -> NeedInput:
+async def suspend(ex: Exchange, bindings: Bindings, saved: Checkpoint) -> NeedInput:
     limits = bindings.mode.limits
-    state = {"context": context(ex, bindings), "checkpoint": saved.model_dump(mode="json")}
-    # Allow for base64 expansion and the source in the snapshot.
-    bounded_json(state, 2 * (limits.memory_limit + limits.max_code_bytes), "Saved program")
+    state = {
+        "context": context(ex, bindings),
+        "engine": "monty",
+        "engine_version": monty.__version__,
+        "encoding": "gzip",
+        "checkpoint": saved.model_dump(mode="json", exclude={"snapshot"}),
+    }
+    limit = 2 * (limits.memory_limit + limits.max_code_bytes)
+    bounded_json(state, max(0, limit - len(saved.snapshot)), "Saved program metadata")
+    state["snapshot"] = await asyncio.to_thread(gzip.compress, saved.snapshot, compresslevel=5)
     return NeedInput(saved.requests(), state)
 
 

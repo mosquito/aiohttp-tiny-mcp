@@ -10,6 +10,10 @@ from contextlib import asynccontextmanager, nullcontext
 from typing import Any
 from weakref import WeakValueDictionary
 
+from aiohttp_tiny_mcp.server.request_state import RequestStates
+
+from .snapshots import SnapshotStates
+
 try:
     import pydantic_monty as monty
 except ModuleNotFoundError as exc:
@@ -59,7 +63,10 @@ def bounded_json(value: Any, limit: int, label: str) -> str:
 
 
 class Runtime:
-    def __init__(self, max_processes: int, timeout: float, addresses: frozenset[str]) -> None:
+    def __init__(
+        self, max_processes: int, timeout: float, addresses: frozenset[str], states: RequestStates
+    ) -> None:
+        self.states = SnapshotStates(states.store, min(states.ttl_seconds, 60))
         self.addresses = addresses
         self.max_processes = max_processes
         self.timeout = timeout

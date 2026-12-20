@@ -107,7 +107,6 @@ def refusal(spec: ToolSpec, principal: Principal | None) -> str | None:
 
 
 PUSH_ASK_ROUNDS = 8
-SNAPSHOT_TTL_SECONDS = 60
 
 Entry = TypeVar("Entry")
 
@@ -125,10 +124,17 @@ class Dispatcher:
         return await self.handler(ex)
 
     async def serve(self, ex: Exchange) -> Outcome:
+        states = self.request_state
+        if (
+            self.registry.code_mode is not None
+            and ex.call.operation is Operation.CALL_TOOL
+            and ex.call.target == "code_mode"
+        ):
+            states = self.registry.code_mode.states
         resumed: str | None = None
         if ex.adapter.carries_state:
             resumed = ex.call.state if isinstance(ex.call.state, str) else None
-            failure = await restore_request_state(ex.call, self.request_state)
+            failure = await restore_request_state(ex.call, states)
             if failure is not None:
                 return failure
         operation = ex.call.operation
@@ -143,16 +149,9 @@ class Dispatcher:
             outcome = Failure(FailureKind.INTERNAL, failure_text(e))
 
         if isinstance(outcome, NeedsInput):
-            states = self.request_state
-            if (
-                self.registry.code_mode is not None
-                and operation is Operation.CALL_TOOL
-                and ex.call.target == "code_mode"
-            ):
-                states = RequestStates(states.store, min(states.ttl_seconds, SNAPSHOT_TTL_SECONDS))
             outcome = await protect_request_state(ex.call, outcome, states)
         if resumed is not None:
-            await self.request_state.drop(resumed)
+            await states.drop(resumed)
         return outcome
 
     def undeclared(self, ex: Exchange, e: NeedInput) -> tuple[str, ...]:

@@ -56,6 +56,25 @@ Register the same handlers on every worker, and manage connections and cleanup
 with your aiohttp application's lifecycle. The interfaces may use two tables in
 one database; they do not require separate database services.
 
+### Code Mode snapshots
+
+SQLite and PostgreSQL create `mcp_code_mode_snapshots` and an index on
+`expires_at` during setup. The PostgreSQL prefix can change. If you use
+`create_tables=False`, add this table and index from
+`aiohttp_tiny_mcp.storage.postgres.SCHEMA` before the upgrade. The sweep
+uses this table even if you do not enable Code Mode. Existing session
+tables stay the same.
+
+Each row holds the expiry time, a scoped ID, the engine and its exact
+version, the encoding, JSON metadata and the snapshot. SQLite uses
+`BLOB`. PostgreSQL uses `BYTEA`. Redis uses a hash with a key expiry.
+These stores keep the gzip bytes directly. JSON stores use Base64.
+The server rejects expired IDs immediately. Run the SQL sweep to remove
+expired rows. Restrict access to these stores. Snapshots can contain
+program data and answers.
+
+### Store setup
+
 Every backend pair plugs into `Registry` in the same way: construct one
 storage object, pass its store and hub adapters as `session_store=` and `hub=`,
 then register `storage.cleanup_ctx` on the aiohttp app. The endpoint and
@@ -232,7 +251,8 @@ app.cleanup_ctx.append(pool.cleanup_ctx)
 app.add_routes(Endpoint(registry).routes("/mcp"))
 ```
 
-Three tables are created on first use: the two above and `<prefix>_state`,
+Setup creates four tables. They include the two above,
+`<prefix>_code_mode_snapshots` and `<prefix>_state`,
 a keyed store this package remembers things in -- when the last sweep ran, for
 one. `storage.remember(key, value)` and `storage.recall(key)` read and write
 it, so a deployment has somewhere to keep its own small settings beside them. `PostgresStorage(prefix=...)`

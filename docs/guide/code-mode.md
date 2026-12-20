@@ -237,10 +237,12 @@ can continue the program and repeat writes after the pause.
 
 Use a trusted shared session store for several workers or nodes. Only the
 server stores snapshots. Use the same caller, scopes, protocol revision,
-Monty version and limits across rounds. The saved JSON can use up to
+Monty version and limits across rounds. The raw snapshot and its metadata can use up to
 `2 * (memory_limit + max_code_bytes)` bytes. Each snapshot expires after 60 seconds
 or `request_state_ttl_seconds`, whichever is shorter. Waiting for a reply
-does not use or reset the remaining execution time.
+does not use or reset the remaining execution time. The server uses
+gzip level 5 for [snapshot storage](../deployment/stores.md#code-mode-snapshots).
+It limits the size when it decompresses the data.
 
 Finish pending calls before you upgrade Monty. Code Mode checks the exact
 version before it loads a snapshot. If the versions differ, the server

@@ -59,14 +59,15 @@ class RequestStates:
     async def open(self, call: Call, payload: Any) -> str:
         """Store payload and return its opaque client-visible id."""
         state_id = secrets.token_urlsafe(24)
-        created = await self.store.create(
-            self.key(state_id),
-            {PAYLOAD_KEY: payload, BINDING_KEY: binding_of(call)},
-            ttl_seconds=self.ttl_seconds,
-        )
+        created = await self.put(self.key(state_id), binding_of(call), payload)
         if not created:
             raise RuntimeError("the store refused a fresh request-state id")
         return state_id
+
+    async def put(self, key: str, binding: str, payload: Any) -> bool:
+        return await self.store.create(
+            key, {PAYLOAD_KEY: payload, BINDING_KEY: binding}, ttl_seconds=self.ttl_seconds
+        )
 
     async def read(self, call: Call, state_id: str) -> Any:
         """Read the payload; raise KeyError for missing state or a different call binding."""

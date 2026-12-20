@@ -137,7 +137,10 @@ class CodeMode(Extension):
             self.code_mode, annotations=Hint.DESTRUCTIVE | ~Hint.READ_ONLY, streaming=True
         )
         registry.code_mode = Runtime(
-            self.limits.max_processes, self.limits.timeout, frozenset(self.resources)
+            self.limits.max_processes,
+            self.limits.timeout,
+            frozenset(self.resources),
+            registry.request_state,
         )
 
     async def code_mode(self, args: Program, ex: Exchange) -> CallToolResult:
@@ -155,10 +158,10 @@ class CodeMode(Extension):
             return CallToolResult.failure(f"Code exceeds {limits.max_code_bytes} bytes.")
         bindings = Bindings(self, ex)
         try:
-            checkpoint = restore(ex, bindings)
+            checkpoint = await restore(ex, bindings)
             value = await execute(runtime, bindings, args.code, checkpoint, bindings.resume)
             if isinstance(value, Checkpoint):
-                raise suspend(ex, bindings, value)
+                raise await suspend(ex, bindings, value)
         except TimeoutError:
             return CallToolResult.failure(TIMEOUT)
         except (monty.MontyRuntimeError, monty.MontySyntaxError, ValueError) as exc:
