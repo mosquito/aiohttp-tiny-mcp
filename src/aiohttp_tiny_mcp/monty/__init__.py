@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, PositiveFloat, PositiveInt
 from aiohttp_tiny_mcp import CallToolResult, Exchange, Extension, Hint, Registry, Text, TextContent
 
 from .bindings import Bindings
+from .execution import Checkpoint, execute, restore, suspend
 from .functions import RESERVED, Function, Modules, check_name
 from .guide import DEFAULT_GUIDE
 from .resources import publish
@@ -136,7 +137,10 @@ class CodeMode(Extension):
             self.code_mode, annotations=Hint.DESTRUCTIVE | ~Hint.READ_ONLY, streaming=True
         )
         registry.code_mode = Runtime(
-            self.limits.max_processes, self.limits.timeout, frozenset(self.resources)
+            self.limits.max_processes,
+            self.limits.timeout,
+            frozenset(self.resources),
+            registry.request_state,
         )
 
     async def code_mode(self, args: Program, ex: Exchange) -> CallToolResult:
@@ -154,21 +158,10 @@ class CodeMode(Extension):
             return CallToolResult.failure(f"Code exceeds {limits.max_code_bytes} bytes.")
         bindings = Bindings(self, ex)
         try:
-            async with runtime.session(
-                limits=limits.interpreter(),
-                modules=bindings.modules(),
-                identity=ex.principal.identity if ex.principal is not None else None,
-            ) as session:
-                try:
-                    value = await session.feed_run(
-                        args.code,
-                        cwd="/",
-                        os=bindings.handle_os,
-                        inputs={"ToolError": RuntimeError},
-                        print_callback=lambda *_: None,
-                    )
-                finally:
-                    await bindings.aclose()
+            checkpoint = await restore(ex, bindings)
+            value = await execute(runtime, bindings, args.code, checkpoint, bindings.resume)
+            if isinstance(value, Checkpoint):
+                raise await suspend(ex, bindings, value)
         except TimeoutError:
             return CallToolResult.failure(TIMEOUT)
         except (monty.MontyRuntimeError, monty.MontySyntaxError, ValueError) as exc:

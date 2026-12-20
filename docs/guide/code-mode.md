@@ -1,83 +1,80 @@
 # Code Mode
 
-Use one `code_mode` call to combine operations and return a small JSON result.
-The program runs in [Monty](https://github.com/pydantic/monty), a sandbox interpreter for Python code that a
-model writes. Monty is not CPython. It implements a subset of Python and gives
-the program no direct access to the host. Install it on Python 3.11 or later.
+Code Mode lets a model send a short Python program to an MCP server.
+The server runs the program in a sandbox and returns its last expression.
 
-```console
-$ pip install 'aiohttp-tiny-mcp[monty]'
-```
+A large server can [show the model one tool](#show-only-one-tool),
+`code_mode`. The model can search for the few operations it needs.
+This keeps hundreds of tool descriptions out of the model's context.
 
-Python 3.10 supports the base package without Code Mode. Import `CodeMode`
-from `aiohttp_tiny_mcp.monty` only in applications that use it.
+Suppose you ask **"Which warehouses are warmer than 30 °C?"** The server
+has a tool that reads one sensor at a time. The program can read all the
+sensors in parallel, check the temperatures and return only the names
+of the warm warehouses. The individual readings stay on the server.
+
+For one operation whose full result you need, a direct call is simpler.
+If you operate the server, see [Setup](#enable-code-mode-on-a-server)
+and [Multiple nodes](#run-code-mode-on-multiple-nodes).
 
 ## Run a program
 
-This server supplies a tool and an application function. The program gets two
-readings in parallel and returns their mean. The client sends one string in
-the `code` argument. In the [Console](console.md), select `code_mode` and
-paste the program into the `code` text area. The Console keeps the indentation.
+If your server already offers `code_mode`, select it in the
+[Console](console.md). Paste a program into the `code` field. In a Python
+client, pass the same text to `await client.call_tool("code_mode", {"code": program})`.
 
-<!-- name: async test_code_mode; fixtures: monty -->
-```python
-from pydantic import BaseModel
+**Find the operation.** Run this program to search for tools and other
+entries that mention temperature.
 
-from aiohttp_tiny_mcp import Registry
-from aiohttp_tiny_mcp.monty import CodeMode
-from aiohttp_tiny_mcp.testing import connect
+```{code-block} python
+import sandbox
 
-
-class Reading(BaseModel):
-    sensor: str
-
-
-mode = CodeMode(tools={"read"}, resources=set(), prompts=set())
-
-
-@mode.function(module="units")
-def celsius(value: float) -> float:
-    """Convert a temperature from Fahrenheit to Celsius."""
-    return (value - 32) * 5 / 9
-
-
-registry = Registry("sensors", "1", extensions=[mode])
-
-
-@registry.tool
-async def read(args: Reading):
-    return {"value": {"north": 32, "south": 68}[args.sensor]}
-
-
-program = """
-import asyncio
-import statistics
-import tools
-import units
-
-rows = await asyncio.gather(tools.read(sensor="north"), tools.read(sensor="south"))
-values = [await units.celsius(row["value"]) for row in rows]
-{"average": statistics.mean(values)}
-"""
-
-async with connect(registry) as client:
-    result = await client.call_tool("code_mode", {"code": program})
-    assert result.structured_content == {"average": 10}
+sandbox.search("temperature")
 ```
 
-You can also call `registry.extension(mode)` before you start the server.
-Register application functions before you install the extension.
-Use `CodeMode(modules={"units": {"celsius": celsius}})` to supply a mapping.
-Use `await` for both synchronous and asynchronous application functions.
-The host checks annotated arguments and results. Expose only trusted functions.
+On the [example server](#try-the-warehouse-example) below, the result
+includes `await tools.read(sensor: str)`. Use
+`sandbox.describe("tools.read")` to check the arguments and result fields
+before you write the next program.
+
+**Read and filter the data.** Send this program in a new `code_mode` call.
+
+```{code-block} python
+import asyncio
+import tools
+
+sites = ["north", "south", "west"]
+rows = await asyncio.gather(*[tools.read(sensor=site) for site in sites])
+{"above_limit": [row["site"] for row in rows if row["celsius"] > 30]}
+```
+
+The client gets one result for three reads in one MCP request.
+
+```json
+{"above_limit": ["south"]}
+```
+
+Each new program starts with a fresh sandbox. Import the modules you need
+in each program. The **last expression** supplies the JSON result. Use
+string keys for objects. The server discards `print` output. On older
+protocol revisions, read the JSON text from `result.content[0].text`.
 
 ## Find operations
 
-Import `sandbox` in the program. Call `sandbox.modules()`, `sandbox.tools()`,
-`sandbox.resources()` or `sandbox.prompts()` to list names. Use
-`sandbox.search("temperature")` to find entries. Use
-`sandbox.describe("tools.read")` for a signature and description.
-Enum arguments show the accepted values as `Literal` choices. If a tool
+Run `import sandbox` and use the smallest query that gives you the
+information you need.
+
+| To find | Call |
+| --- | --- |
+| Instructions and examples for this server | `sandbox.guide()` |
+| Entries that match a word | `sandbox.search("temperature")` |
+| A signature and description | `sandbox.describe("tools.read")` |
+| Names in one group | `sandbox.tools()`, `sandbox.resources()` or `sandbox.prompts()` |
+| Available Python and application modules | `sandbox.modules()` |
+| The configured limits | `sandbox.budget()` |
+
+`describe` also accepts a resource URI or a module name. It returns `None`
+if the entry is unavailable. A tool signature shows enum choices as
+`Literal` values. If a tool
 declares an output schema, `returns` shows the fields at each level.
 It defines shared and recursive types once per result. The `type` lines
 describe the data. Do not copy them into the program. Both sections in
@@ -91,63 +88,359 @@ type Section = {count: int, items: list[{id: int, title: str}]}
 The catalogue keeps full descriptions. The configured byte limits apply to
 the complete result of a sandbox call.
 
-The `code-mode://tools` resource contains the same entries.
-Monty implements a subset of Python. For example, check
-`sandbox.describe("statistics")` before you select a function.
+Clients with access to native resources can read `code-mode://guide` as
+Markdown. The JSON catalogues are `code-mode://tools`, `code-mode://resources`,
+`code-mode://prompts` and `code-mode://modules`. They show entries for the
+current caller. The `sandbox` functions also work when the client sees
+only `code_mode`.
 
-A client can also read `code-mode://guide`, `code-mode://modules`,
-`code-mode://tools`, `code-mode://resources` and `code-mode://prompts`.
-The guide is Markdown. If your client can only call tools, run
-`import sandbox; sandbox.guide()` in `code_mode` to get the same guide.
-The other resources contain JSON for the current caller.
-To add instructions for your server, set `GUIDE = CodeMode.GUIDE + extra_text`
-in a subclass of `CodeMode`. Both interfaces use this text. Keep it safe for
-all callers.
+## Call tools, resources and prompts
 
-| Import | Example | Result |
-| --- | --- | --- |
-| `tools` | `await tools.read(sensor="north")` | Structured JSON if available |
-| `tools` | `await tools.call("find-item", key="a")` | Use the exact name for a reserved or invalid Python name |
-| `resources` | `await resources.read("data://item/a")` | An object with `contents`, including URIs, text or blobs and MIME types |
-| `prompts` | `await prompts.get("summary", topic="a")` | An object with `messages`, including roles and content |
+Use `await` at the top level of the program. Pass tool arguments by name.
 
-Use `await` to run a tool call or pass it to `await asyncio.gather(...)`.
-Creating the coroutine alone does not run the tool. Monty does not support
-the `return_exceptions` argument of `gather`.
+- **Tools.** Import `tools` and call `await tools.read(sensor="north")`.
+  For a name that Python cannot use as an attribute, or a reserved name,
+  use `await tools.call("find-item", key="a")`.
+- **Resources.** Import `resources` and call
+  `await resources.read("data://item/a")`. Supply the complete URI.
+  Read the `contents` field of the result.
+- **Prompts.** Import `prompts` and call
+  `await prompts.get("summary", topic="a")`. Read the `messages` field.
 
-A tool with one text block returns a string. One binary block returns a typed
-object. Multiple blocks return a list of typed objects. Catch `ToolError` to
-handle a failed operation inside a program. `ToolError` is an alias for
+A tool returns structured data if available. Otherwise, a single text
+block gives a string, a single binary block gives an object, and multiple
+blocks give a list of typed objects.
+
+Use `asyncio.gather` for independent calls. If the second call needs the
+result of the first, await the first call before you start the second.
+Creating a coroutine alone does not run the operation. The sandbox does
+not support the `return_exceptions` argument of `gather`.
+
+Catch `ToolError` around a failed operation. This name is an alias for
 `RuntimeError`. The message includes all text blocks in order, one per line.
 An unhandled error gives an MCP tool error. If the error text exceeds
 `max_result_bytes` for a call or `max_output_bytes` for the program, the
 caller gets an explicit size error.
 
-The last expression supplies the JSON result. Print output is discarded.
-Read the JSON text from `result.content[0].text` on older revisions.
-Use `await sandbox.progress(1, 2, "Ready")` or
-`await sandbox.log("info", "Ready")` to send updates on the current request.
+To send updates during a call, import `sandbox` and use `await sandbox.progress(1, 2, "Ready")`
+or `await sandbox.log("info", "Ready")`.
 
-## Select access and presentation
+## User input
 
-`CodeMode()` exposes all permitted tools, registered resources and prompts.
-Set each filter independently. For example, `resources={"data://item/{name}"}`
-selects the registered template. An empty set excludes all entries in that group.
-The program uses the original caller, authorization checks and middleware.
-It cannot call `code_mode` again. Use the resource and prompt modules for those
-operations. The corresponding transport helper tools are unavailable inside a program.
+A tool, resource or prompt can [ask the user](asking.md#questions-inside-code-mode)
+for a decision or a missing value. For example, a program can find the
+warm warehouses and call a tool that asks before it sends an alert.
+The handler uses `ex.ask` in the same way as for a direct call.
 
-With the extension installed, clients see both native tools and `code_mode`
-by default. Use `?tools=code` or `?tools=native` to select one interface.
-Repeat `tools=native&tools=code` for both. On stdio pass `tools="code"` or
-`tools="native"` to `run_stdio` or `serve_stdio`. Omit the option for both.
-Native mode hides the Code Mode resources. Code mode keeps the permitted
-inner tools available. These options control presentation. Use permissions
-and filters to restrict access.
+The client answers the question on the outer `code_mode` call. Supply
+`on_ask` to the Python client to handle each question automatically.
+If the client cannot answer, the handler can supply a default to `ex.ask`.
+Without a default, the program can catch `ToolError`. A direct call is an
+option only if the endpoint exposes the operation.
 
-Accept `text/event-stream` for HTTP program calls. Use `Endpoint.setup` or
-`Endpoint.app` for automatic shutdown. If you install routes manually, call
-`await registry.aclose()` when the server stops.
+**The program resumes. The handler that asked can run again.** Code Mode
+keeps the program variables and the results of completed calls. The
+handler can use [explicit state](asking.md#carrying-state-between-the-calls)
+to keep a value across attempts. Put writes after its final question.
+
+With `asyncio.gather`, several handlers can use the same local question
+key. The server gives each question a separate key. It waits for active
+calls to finish or pause before it asks the client. The execution timer
+runs while those calls work. It stops while the user decides. Only
+pending calls resume. They keep their place in the result and do not
+count again toward `max_calls`. MRTR returns all questions in a round.
+Push sends them one at a time. See [how replies reach the program](#run-code-mode-on-multiple-nodes).
+
+## Enable Code Mode on a server
+
+Install the `monty` extra on the **server** with Python 3.11 or later.
+The base package also runs on Python 3.10 without Code Mode.
+
+```console
+$ pip install 'aiohttp-tiny-mcp[monty]'
+```
+
+[Monty](https://github.com/pydantic/monty) is the sandbox interpreter.
+It supports a subset of Python and its standard library.
+
+If you already have a server, add these lines before you start it.
+Your existing handlers keep their signatures.
+
+```{code-block} python
+from aiohttp_tiny_mcp.monty import CodeMode
+
+registry.extension(CodeMode())
+```
+
+For a new server, [try the warehouse example](#try-the-warehouse-example)
+or follow the [Quickstart](../quickstart.md). Use `Endpoint.setup` or
+`Endpoint.app` for automatic shutdown. If you install routes manually,
+call `await registry.aclose()` at shutdown. HTTP clients must accept
+`text/event-stream` for program calls.
+
+### Show only one tool
+
+By default, the client sees both native tools and `code_mode`. To show
+only `code_mode`, keep the registry's resource interfaces enabled and
+select all three options on the connection.
+
+- **HTTP.** Connect to `/mcp?tools=code&resources=code&prompts=code`.
+- **stdio.** Pass `tools="code", resources="code", prompts="code"` to
+  `run_stdio` or `serve_stdio`.
+- **Console.** Set `Console(code_mode=True)` on the server. Select the code
+  options in **Authentication** or **Add agent**.
+
+You can also select each interface separately. For example, `?tools=code`
+hides native tools but leaves native resources and prompts available.
+Use `?tools=native` to hide Code Mode. Repeat an option to combine forms,
+as in `?resources=code&resources=native`. The code form requires an available
+`code_mode` tool.
+
+### Restrict access
+
+Connection options control what the client sees. Use permissions and
+filters to control what a program can call. By default, the program
+can use all tools, resources and prompts that the caller can access. Set
+`CodeMode(tools={"read"}, resources=set(), prompts=set())` to allow only
+the example tool. Omit a filter to include all permitted entries in that
+group. For a resource template, use its registered URI template in the
+filter, such as `resources={"data://item/{name}"}`.
+
+A client can ask for approval once for an entire program. If each write
+needs approval, ask in the handler with `ex.ask` or exclude that tool
+from Code Mode. See [Security](#security).
+
+### Add an application function
+
+Use an application function when a program needs a calculation that
+the sandbox does not provide. Register the function before you install
+the extension.
+
+<!-- name: async test_code_mode_function; fixtures: monty -->
+```python
+from aiohttp_tiny_mcp import Registry
+from aiohttp_tiny_mcp.monty import CodeMode
+from aiohttp_tiny_mcp.testing import connect
+
+mode = CodeMode()
+
+
+@mode.function(module="units")
+def celsius(value: float) -> float:
+    """Convert a temperature from Fahrenheit to Celsius."""
+    return (value - 32) * 5 / 9
+
+
+registry = Registry("sensors", "1", extensions=[mode])
+async with connect(registry) as client:
+    code = "import units\nawait units.celsius(68)"
+    result = await client.call_tool("code_mode", {"code": code})
+    assert result.structured_content == 20
+```
+
+You can also pass `CodeMode(modules={"units": {"celsius": celsius}})`.
+Use `await` for synchronous and asynchronous functions. The host checks
+annotated arguments and results. Expose only trusted functions.
+
+To add instructions for this server, set
+`GUIDE = CodeMode.GUIDE + extra_text` in a subclass of `CodeMode`. Both
+`sandbox.guide()` and `code-mode://guide` show this text to all callers.
+
+## Run Code Mode on multiple nodes
+
+A load balancer can send an answer to a different node. The protocol
+determines **which node continues the program**. Both routes release
+the interpreter worker while the user decides.
+
+| Route | What node A keeps | What node B does with the reply |
+| --- | --- | --- |
+| Multi-round trip request (MRTR) | A saves a snapshot in the shared store and ends the request. | B loads the snapshot and continues the program on its own worker. |
+| Push | A keeps the program in memory and the response stream open. | B sends the reply through the shared hub. A continues the program. |
+
+Give each node its own `Registry` with the same handlers, filters, limits
+and Monty version. Set `session_store=` and `hub=` on each registry.
+Use the same namespace and [shared backends](../deployment/stores.md#choose-backends-for-the-deployment)
+on all nodes. The defaults use process memory. For several processes on
+one host, use one SQLite file. For several hosts, use Redis or PostgreSQL.
+
+### Resume a saved program
+
+On `2026-07-28`, MRTR returns all questions for the round in
+`inputRequests`. The client receives an opaque `requestState` ID.
+The snapshot stays on the server.
+
+1. Call `code_mode` again with the same program, caller, scopes and
+   protocol revision. Include the latest `requestState`.
+2. Send an answer for each key from `inputRequests` in `inputResponses`.
+   Use the keys exactly as the server sent them.
+3. If the program asks again, use the new ID for the next round.
+
+Send each reply once. If two nodes receive the same reply at the same
+time, both can continue the program and repeat writes after the pause.
+
+The two oldest revisions carry answers and state in
+[tool arguments](../reference/revisions.md#asking-where-the-protocol-cannot).
+The same snapshot limits apply.
+
+### Answer on an open stream
+
+On `2025-11-25` and `2025-06-18`, a client that declares elicitation
+receives one question at a time. Send the JSON-RPC reply with the
+question ID. Keep the original stream open for the result. If the stream
+closes or node A stops, node B cannot take over that call.
+
+### Timeouts and retries
+
+| Condition | What the client or handler receives |
+| --- | --- |
+| The user does not answer a pushed question within `ask_timeout_seconds` (default 120 seconds). | `ex.ask` returns the `cancel` action. |
+| The snapshot expires or the store no longer has it. | The client gets `invalid requestState`. The program cannot resume. |
+| The engine or its exact version differs from the one that saved the snapshot. | The client gets `sandbox killed`. The server deletes the snapshot. |
+
+Each stored snapshot expires after **60 seconds** or
+`request_state_ttl_seconds`, whichever is shorter. Finish pending calls
+before you upgrade Monty, even for a patch release. Check for earlier
+writes before you start a new program.
+
+The raw snapshot and its metadata can use up to
+`2 * (memory_limit + max_code_bytes)` bytes. The server uses gzip level 5
+for [snapshot storage](../deployment/stores.md#code-mode-snapshots) and
+limits the size during decompression. [Try a reply on a second server](#try-a-reply-on-a-second-server)
+to check how the program resumes.
+
+## Examples
+
+### Try the warehouse example
+
+The following example starts a temporary HTTP server and calls it with
+a Python client. Run both blocks in the same file. You do not need a model
+or an API key.
+
+<!-- name: test_code_mode; fixtures: monty -->
+```python
+import asyncio
+
+from pydantic import BaseModel
+
+from aiohttp_tiny_mcp import Client, Registry
+from aiohttp_tiny_mcp.monty import CodeMode
+from aiohttp_tiny_mcp.testing import serving
+
+registry = Registry("warehouses", "1", extensions=[CodeMode()])
+
+
+class Sensor(BaseModel):
+    sensor: str
+
+
+class Reading(BaseModel):
+    site: str
+    celsius: int
+
+
+@registry.tool
+async def read(args: Sensor) -> Reading:
+    """Read the temperature at a warehouse."""
+    values = {"north": 24, "south": 32, "west": 28}
+    return Reading(site=args.sensor, celsius=values[args.sensor])
+```
+
+The client selects the single-tool URL. It can still find `read` and call
+it inside the program.
+
+<!-- name: test_code_mode; fixtures: monty -->
+```python
+program = """
+import asyncio
+import tools
+
+sites = ["north", "south", "west"]
+rows = await asyncio.gather(*[tools.read(sensor=site) for site in sites])
+{"above_limit": [row["site"] for row in rows if row["celsius"] > 30]}
+"""
+
+
+async def main():
+    async with serving(registry) as url:
+        async with Client(url + "?tools=code&resources=code&prompts=code") as client:
+            await client.initialize()
+            assert [tool.name for tool in await client.list_tools()] == ["code_mode"]
+
+            search = 'import sandbox\nsandbox.search("temperature")'
+            found = await client.call_tool("code_mode", {"code": search})
+            assert any(item["name"] == "read" for item in found.structured_content)
+
+            result = await client.call_tool("code_mode", {"code": program})
+            print(result.structured_content)
+            assert result.structured_content == {"above_limit": ["south"]}
+
+
+asyncio.run(main())
+```
+
+### Try a reply on a second server
+
+This example uses two HTTP servers on one machine. Install
+`aiohttp-tiny-mcp[monty,sqlite]`. Each call opens a new connection to the
+same SQLite file. The first server stops before the second starts.
+The example sends a fixed reply so you can run it without a user interface.
+
+<!-- name: test_code_mode_resume; fixtures: monty -->
+```python
+import asyncio
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from pydantic import BaseModel
+
+from aiohttp_tiny_mcp import Exchange, Registry, elicit, elicit_accept
+from aiohttp_tiny_mcp.monty import CodeMode
+from aiohttp_tiny_mcp.storage.sqlite import SqliteHub, SqliteSessionStore, SqliteStorage
+from aiohttp_tiny_mcp.testing import over_http
+
+
+class Alert(BaseModel):
+    site: str
+
+
+async def confirm(args: Alert, ex: Exchange):
+    answer = await ex.ask("confirm", elicit(f"Send an alert for {args.site}?"))
+    return "approved" if answer.accepted else "cancelled"
+
+
+async def call(path, **reply):
+    storage = SqliteStorage(path)
+    try:
+        registry = Registry(
+            "warehouses",
+            "1",
+            extensions=[CodeMode()],
+            session_store=SqliteSessionStore(storage),
+            hub=SqliteHub(storage),
+        )
+        registry.tool(confirm)
+        program = 'import tools\nsite = "south"\n[site, await tools.confirm(site=site)]'
+        async with over_http(registry, adapter="2026-07-28") as client:
+            return await client.call_tool("code_mode", {"code": program}, **reply)
+    finally:
+        await storage.close()
+
+
+async def main():
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "state.db"
+        asked = await call(path)
+        (key,) = asked["inputRequests"]
+        result = await call(
+            path,
+            request_state=asked["requestState"],
+            input_responses={key: elicit_accept({})},
+        )
+        assert result.structured_content == ["south", "approved"]
+
+
+asyncio.run(main())
+```
 
 ## Limits
 
@@ -159,7 +452,7 @@ Call `sandbox.budget()` to inspect configured limits. Set these options on `Code
 | `max_calls` | 32 | MCP operations, application functions and all `sandbox` calls per program |
 | `max_suspensions` | Automatic | Host calls, future resolutions and other Monty events per program |
 | `concurrency` | 8 | Concurrent calls in a program |
-| `timeout` | 30 s | Wall time, including the wait for a worker and host calls |
+| `timeout` | 30 s | Time in the worker queue, the program and host calls. The timer stops for user input. |
 | `memory_limit` | 32 MiB | Interpreter allocations |
 | `max_code_bytes` | 64 KiB | UTF-8 source |
 | `max_argument_bytes` | 256 KiB | JSON arguments per call |
@@ -177,7 +470,7 @@ records in batches and process their fields in the program when possible.
 Each authenticated identity can use up to `max(1, max_processes - 1)` workers
 at a time. With the default pool, a second caller can use the remaining worker.
 Anonymous requests share the pool without an identity limit. With one worker,
-all callers wait for the current program to finish.
+other callers wait until the current program finishes or pauses for input.
 
 Each program gets a fresh session. The interpreter uses the same time limit
 as the program. Positive sleep durations are disabled. The recursion depth
@@ -190,18 +483,18 @@ limit. A synchronous function can continue in a thread after cancellation.
 Code Mode gives a program no new permissions. Each operation uses the original
 caller, authorization checks and middleware.
 
-[Monty](https://github.com/pydantic/monty) runs the program in a separate worker process, not in the Python
-interpreter of the server. The program cannot directly access host files,
-processes, environment variables or the network. If a program makes a worker
-fail, Monty replaces the worker and the server continues.
+Monty runs the program in a separate worker process. The program cannot
+directly access host files, processes, environment variables or the
+network. If a worker fails, Monty replaces it. The program cannot call
+`code_mode` recursively. Use the resource and prompt modules to access
+those operations inside a program. The transport helper tools are unavailable.
 
-The sandbox limits the code. It does not limit the effects of permitted
-operations.
+Review the effects of the operations you permit.
 
 - A permitted tool or application function can change data. Use the filters to
   expose only the operations that a program needs.
-- A host that asks for approval shows one `code_mode` call. That call can run
-  up to `max_calls` operations. The tool always has the destructive hint on
+- One `code_mode` call can run up to `max_calls` operations. The tool
+  always has the destructive hint on
   revisions that support annotations.
 - Application functions are trusted host code. They run outside the
   interpreter limits.
@@ -209,5 +502,3 @@ operations.
   persist after errors or timeouts. Check the result before you retry.
 - Process memory can exceed `memory_limit`. Limit the server process with the
   operating system or a container when callers are not trusted.
-
-If an operation needs user input, call it directly outside the program.

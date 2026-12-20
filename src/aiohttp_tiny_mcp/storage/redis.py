@@ -8,6 +8,7 @@ from typing import Any
 
 from .hub import START, Cursor, Event, Hub
 from .sessions import SessionRecord, SessionStore
+from .snapshots import Snapshot
 
 try:
     from redis.asyncio import Redis
@@ -22,6 +23,14 @@ CREATE = """
 if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
 redis.call('HSET', KEYS[1], 'data', ARGV[1], 'version', 1)
 redis.call('EXPIRE', KEYS[1], ARGV[2])
+return 1
+"""
+
+CREATE_SNAPSHOT = """
+if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
+redis.call('HSET', KEYS[1], 'engine', ARGV[1], 'engine_version', ARGV[2],
+           'encoding', ARGV[3], 'metadata', ARGV[4], 'snapshot', ARGV[5])
+redis.call('EXPIRE', KEYS[1], ARGV[6])
 return 1
 """
 
@@ -95,6 +104,46 @@ class RedisSessionStore(SessionStore):
 
     def key(self, session_id: str) -> str:
         return f"{self.prefix}:session:{session_id}"
+
+    def snapshot_key(self, key: str) -> str:
+        return f"{self.prefix}:code_mode_snapshots:{key}"
+
+    async def create_snapshot(self, key: str, record: Snapshot, ttl: int) -> bool:
+        create = await self.script(CREATE_SNAPSHOT)
+        return bool(
+            await create(
+                keys=[self.snapshot_key(key)],
+                args=[
+                    record.engine,
+                    record.engine_version,
+                    record.encoding,
+                    json.dumps(record.metadata),
+                    record.snapshot,
+                    ttl,
+                ],
+            )
+        )
+
+    async def get_snapshot(self, key: str) -> Snapshot | None:
+        client = await self.storage.open()
+        # Read the snapshot as bytes even when the client decodes text responses.
+        engine, version, encoding, metadata, snapshot = await client.execute_command(
+            "HMGET",
+            self.snapshot_key(key),
+            "engine",
+            "engine_version",
+            "encoding",
+            "metadata",
+            "snapshot",
+            NEVER_DECODE=True,
+        )
+        if snapshot is None:
+            return None
+        return Snapshot(text(engine), text(version), text(encoding), json.loads(metadata), snapshot)
+
+    async def delete_snapshot(self, key: str) -> None:
+        client = await self.storage.open()
+        await client.delete(self.snapshot_key(key))
 
     async def create(self, session_id: str, data: Mapping[str, Any], *, ttl_seconds: int) -> bool:
         create = await self.script(CREATE)

@@ -10,6 +10,10 @@ from contextlib import asynccontextmanager, nullcontext
 from typing import Any
 from weakref import WeakValueDictionary
 
+from aiohttp_tiny_mcp.server.request_state import RequestStates
+
+from .snapshots import SnapshotStates
+
 try:
     import pydantic_monty as monty
 except ModuleNotFoundError as exc:
@@ -59,7 +63,10 @@ def bounded_json(value: Any, limit: int, label: str) -> str:
 
 
 class Runtime:
-    def __init__(self, max_processes: int, timeout: float, addresses: frozenset[str]) -> None:
+    def __init__(
+        self, max_processes: int, timeout: float, addresses: frozenset[str], states: RequestStates
+    ) -> None:
+        self.states = SnapshotStates(states.store, min(states.ttl_seconds, 60))
         self.addresses = addresses
         self.max_processes = max_processes
         self.timeout = timeout
@@ -86,6 +93,7 @@ class Runtime:
         limits: monty.ResourceLimits | None = None,
         modules: dict[str, monty.ExternalModule] | None = None,
         identity: str | None = None,
+        deadline: float | None = None,
     ) -> AsyncGenerator[monty.AsyncMontySession, None]:
         if sys.version_info < (3, 11):
             raise RuntimeError("Code Mode requires Python 3.11 or later.")
@@ -98,7 +106,9 @@ class Runtime:
             if identity is not None
             else nullcontext()
         )
-        async with asyncio.timeout(self.timeout), gate:
+        if deadline is None:
+            deadline = asyncio.get_running_loop().time() + self.timeout
+        async with asyncio.timeout_at(deadline), gate:
             pool = await self.pool()
             async with pool.checkout(
                 limits=limits, external_modules=modules, os_policy={"sleep": "call_host"}

@@ -28,7 +28,7 @@ function agentExtensionsDefault(agent) {
 }
 
 function agentConfigurations({endpoint, name = 'mcp', headers = {}, level = 'user',
-  resourceTools = true, resourceModes, promptModes, extensions} = {}) {
+  resourceTools = true, toolMode, resourceModes, promptModes, extensions} = {}) {
   if (!['project', 'user'].includes(level)) {
     throw new Error('Choose Project or User configuration level.');
   }
@@ -62,11 +62,14 @@ function agentConfigurations({endpoint, name = 'mcp', headers = {}, level = 'use
   }
   const credentials = entries.length ? {headers: Object.fromEntries(entries)} : {};
   const withResources = (modes, prompts) => {
-    if (!Array.isArray(modes) || !modes.length || modes.some(mode => !['tool', 'native'].includes(mode))) {
+    if (toolMode !== undefined && !['', 'code', 'native'].includes(toolMode)) {
+      throw new Error('Select a tool interface.');
+    }
+    if (!Array.isArray(modes) || !modes.length || modes.some(mode => !['tool', 'native', 'code'].includes(mode))) {
       throw new Error('Select at least one resource interface.');
     }
     if (!Array.isArray(prompts) || !prompts.length
-        || prompts.some(mode => !['native', 'resource', 'tool'].includes(mode))) {
+        || prompts.some(mode => !['native', 'resource', 'tool', 'code'].includes(mode))) {
       throw new Error('Select at least one prompt interface.');
     }
     const queryStart = endpoint.indexOf('?');
@@ -74,16 +77,20 @@ function agentConfigurations({endpoint, name = 'mcp', headers = {}, level = 'use
     const parameters = queryStart === -1 ? [] : endpoint.slice(queryStart + 1).split('&')
       .filter(parameter => {
         const pair = new URLSearchParams(parameter);
-        return parameter && !pair.has('resources') && !pair.has('prompts');
+        if (toolMode !== undefined && pair.has('tools')) return false;
+        return parameter && (!resourceTools || (!pair.has('resources') && !pair.has('prompts')));
       });
-    const selected = [...new Set(modes)];
-    if (selected.includes('tool')) {
-      parameters.push('resources=tool');
-      if (selected.includes('native')) parameters.push('resources=native');
+    if (toolMode) parameters.push(`tools=${toolMode}`);
+    if (resourceTools) {
+      if (toolMode === 'native' && (modes.includes('code') || prompts.includes('code'))) {
+        throw new Error('Select Code Mode in Tools to use it for resources or prompts.');
+      }
+      // The native form alone is the default.
+      const resources = ['tool', 'code', 'native'].filter(mode => modes.includes(mode));
+      if (resources.join() !== 'native') parameters.push(...resources.map(mode => `resources=${mode}`));
+      const forms = ['resource', 'tool', 'code', 'native'].filter(mode => prompts.includes(mode));
+      if (forms.join() !== 'native') parameters.push(...forms.map(mode => `prompts=${mode}`));
     }
-    // The native form alone is the default, thus it needs no parameter.
-    const forms = ['resource', 'tool', 'native'].filter(mode => prompts.includes(mode));
-    if (forms.join() !== 'native') parameters.push(...forms.map(mode => `prompts=${mode}`));
     return parameters.length ? `${base}?${parameters.join('&')}` : base;
   };
   const withExtensions = (address, mode) => {
@@ -98,7 +105,7 @@ function agentConfigurations({endpoint, name = 'mcp', headers = {}, level = 'use
     return parameters.length ? `${base}?${parameters.join('&')}` : base;
   };
   const endpointFor = agent => {
-    const address = !resourceTools ? endpoint : withResources(
+    const address = !resourceTools && toolMode === undefined ? endpoint : withResources(
       resourceModes === undefined ? agentResourceDefaults(agent) : resourceModes,
       promptModes === undefined ? agentPromptDefaults(agent) : promptModes);
     // An explicit choice replaces the `extensions` value of the address. Without

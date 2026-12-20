@@ -124,10 +124,17 @@ class Dispatcher:
         return await self.handler(ex)
 
     async def serve(self, ex: Exchange) -> Outcome:
+        states = self.request_state
+        if (
+            self.registry.code_mode is not None
+            and ex.call.operation is Operation.CALL_TOOL
+            and ex.call.target == "code_mode"
+        ):
+            states = self.registry.code_mode.states
         resumed: str | None = None
         if ex.adapter.carries_state:
             resumed = ex.call.state if isinstance(ex.call.state, str) else None
-            failure = await restore_request_state(ex.call, self.request_state)
+            failure = await restore_request_state(ex.call, states)
             if failure is not None:
                 return failure
         operation = ex.call.operation
@@ -142,9 +149,9 @@ class Dispatcher:
             outcome = Failure(FailureKind.INTERNAL, failure_text(e))
 
         if isinstance(outcome, NeedsInput):
-            outcome = await protect_request_state(ex.call, outcome, self.request_state)
+            outcome = await protect_request_state(ex.call, outcome, states)
         if resumed is not None:
-            await self.request_state.drop(resumed)
+            await states.drop(resumed)
         return outcome
 
     def undeclared(self, ex: Exchange, e: NeedInput) -> tuple[str, ...]:
@@ -237,10 +244,17 @@ class Dispatcher:
             )
         ):
             return Failure(FailureKind.UNKNOWN_METHOD, "native resources are disabled for this URL")
-        if operation in {Operation.LIST_PROMPTS, Operation.GET_PROMPT} and (
-            "native" not in prompt_modes(self.registry, ex.request)
-        ):
-            return Failure(FailureKind.UNKNOWN_METHOD, "native prompts are disabled for this URL")
+        prompt_completion = (
+            operation is Operation.COMPLETE
+            and isinstance(ex.call.params, CompleteParams)
+            and ex.call.params.ref.type == "ref/prompt"
+        )
+        if operation in {Operation.LIST_PROMPTS, Operation.GET_PROMPT} or prompt_completion:
+            forms = prompt_modes(self.registry, ex.request)
+            if "native" not in forms and (not prompt_completion or "code" in forms):
+                return Failure(
+                    FailureKind.UNKNOWN_METHOD, "native prompts are disabled for this URL"
+                )
         match operation:
             case Operation.DESCRIBE:
                 return await self.describe(ex)

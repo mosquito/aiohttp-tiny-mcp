@@ -255,7 +255,19 @@ async def test_a_prefix_names_the_tables(postgres_url, mine):
     """One database can hold two deployments, or this package beside another."""
     storage = PostgresStorage.from_url(postgres_url, prefix=f"other_{mine}")
     try:
-        assert await PostgresSessionStore(storage).create(mine, {"n": 1}, ttl_seconds=60) is True
+        # Start with the session table from an earlier release.
+        async with await psycopg.AsyncConnection.connect(postgres_url) as connection:
+            await connection.execute(f"""
+                CREATE TABLE "other_{mine}_sessions" (
+                    id TEXT PRIMARY KEY, data JSONB NOT NULL, version BIGINT NOT NULL DEFAULT 1,
+                    expires_at TIMESTAMPTZ NOT NULL
+                )""")
+            await connection.execute(
+                f'INSERT INTO "other_{mine}_sessions" (id, data, expires_at) '
+                "VALUES (%s, %s, now() + interval '1 minute')",
+                (mine, '{"n": 1}'),
+            )
+        assert (await PostgresSessionStore(storage).get(mine)).data == {"n": 1}
         pool = await storage.open()
         async with pool.connection() as connection:
             found = await connection.execute(
@@ -268,7 +280,10 @@ async def test_a_prefix_names_the_tables(postgres_url, mine):
             )
             assert (await found.fetchone())[0] == 0
         async with pool.connection() as connection:
-            await connection.execute(f'DROP TABLE "other_{mine}_sessions", "other_{mine}_events"')
+            await connection.execute(
+                f'DROP TABLE "other_{mine}_sessions", "other_{mine}_events", '
+                f'"other_{mine}_state", "other_{mine}_code_mode_snapshots"'
+            )
     finally:
         await storage.close()
 
@@ -303,7 +318,8 @@ async def test_only_one_worker_sweeps_an_interval(postgres_url, mine):
         pool = await workers[0].open()
         async with pool.connection() as connection:
             await connection.execute(
-                f'DROP TABLE "{prefix}_events", "{prefix}_sessions", "{prefix}_state"'
+                f'DROP TABLE "{prefix}_events", "{prefix}_sessions", "{prefix}_state", '
+                f'"{prefix}_code_mode_snapshots"'
             )
     finally:
         for worker in workers:
@@ -321,7 +337,7 @@ async def test_a_sweep_that_has_never_run_is_due(postgres_url):
         async with pool.connection() as connection:
             await connection.execute(
                 f'DROP TABLE "{storage.prefix}_events", "{storage.prefix}_sessions",'
-                f' "{storage.prefix}_state"'
+                f' "{storage.prefix}_state", "{storage.prefix}_code_mode_snapshots"'
             )
     finally:
         await storage.close()

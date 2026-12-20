@@ -1,4 +1,4 @@
-"""Selected operations from the partial standard library in Monty 1.7.0."""
+"""Selected operations from the partial standard library in Monty 1.7."""
 
 STANDARD_MODULES = {
     "annotationlib": "get_annotations(obj)",

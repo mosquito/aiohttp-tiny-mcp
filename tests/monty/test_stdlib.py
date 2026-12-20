@@ -43,7 +43,7 @@ SAMPLES = {
 
 
 def test_standard_library():
-    assert version("pydantic-monty") == "1.7.0"
+    assert version("pydantic-monty").startswith("1.7.")
     assert STANDARD_MODULES.keys() == SAMPLES.keys()
     assert "correlation" not in STANDARD_MODULES["statistics"]
     with monty.Monty() as pool:

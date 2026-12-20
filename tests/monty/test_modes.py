@@ -89,3 +89,85 @@ asyncio.run(run_stdio(registry,tools={tools!r}))
             else {"native" if tools == "native" else "code_mode"}
         )
         await check(client, expected)
+
+
+async def single_tool(client):
+    caps = (await client.initialize())["capabilities"]
+    assert "resources" not in caps and "prompts" not in caps
+    assert [t.name for t in await client.list_tools()] == ["code_mode"]
+    for name in ("mcp_resources_list", "mcp_resources_read", "mcp_prompts_list", "mcp_prompts_get"):
+        with pytest.raises(ClientError, match="unknown tool"):
+            await client.call_tool(name, {})
+    with pytest.raises(ClientError, match="native resources"):
+        await client.read_resource("data://test")
+    with pytest.raises(ClientError, match="native prompts"):
+        await client.get_prompt("hello", {})
+    code = """
+import sandbox, resources, prompts
+r = await resources.read("data://test")
+p = await prompts.get("hello")
+[bool(sandbox.guide()), r["contents"][0]["text"], p["messages"][0]["content"]["text"]]
+"""
+    result = await client.call_tool("code_mode", {"code": code})
+    assert result.structured_content == [True, "native", "native"]
+
+
+async def test_single_tool_and_mixed_clients():
+    registry = Registry("test", "1", extensions=[CodeMode()])
+    registry.resource("data://test")(native)
+    registry.prompt(native, name="hello")
+    async with serving(registry) as url:
+
+        async def run(query, resources, prompts):
+            async with Client(url + query) as client:
+                caps = (await client.initialize())["capabilities"]
+                assert ("resources" in caps) is resources
+                assert ("prompts" in caps) is prompts
+                if resources:
+                    assert (await client.read_resource("data://test")).contents[0].text == "native"
+                    if not prompts:
+                        with pytest.raises(ClientError):
+                            await client.read_resource("prompt://hello")
+                if prompts:
+                    assert [p.name for p in await client.list_prompts()] == ["hello"]
+
+        async with Client(url + "?tools=code&resources=code&prompts=code") as client:
+            await asyncio.gather(
+                single_tool(client),
+                run("?resources=code", False, True),
+                run("?prompts=code", True, False),
+                run("?resources=code&resources=native&prompts=code&prompts=native", True, True),
+            )
+        async with aiohttp.ClientSession() as session:
+            for query in ("?tools=native&resources=code", "?resources=no", "?prompts=no"):
+                async with session.post(url + query, json={}) as response:
+                    assert response.status == 400
+
+
+async def test_single_tool_stdio():
+    source = """
+import asyncio
+from pydantic import BaseModel
+from aiohttp_tiny_mcp import Registry, run_stdio
+from aiohttp_tiny_mcp.monty import CodeMode
+registry = Registry("test", "1", extensions=[CodeMode()])
+class Empty(BaseModel):
+    pass
+@registry.prompt
+@registry.resource("data://test")
+async def hello(args: Empty):
+    return "native"
+asyncio.run(run_stdio(registry, tools="code", resources="code", prompts="code"))
+"""
+    async with StdioClient.spawn(sys.executable, "-c", source) as client:
+        await single_tool(client)
+
+
+@pytest.mark.parametrize("option", ["resources", "prompts"])
+async def test_forms_require_code_mode(option):
+    registry = Registry("test", "1")
+    with pytest.raises(ValueError, match="CodeMode"):
+        await serve_stdio(registry, asyncio.StreamReader(), lambda reply: None, **{option: "code"})
+    async with serving(registry) as url, aiohttp.ClientSession() as session:
+        async with session.post(url + f"?{option}=code", json={}) as response:
+            assert response.status == 400

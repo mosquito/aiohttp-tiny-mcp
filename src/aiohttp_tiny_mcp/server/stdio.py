@@ -45,17 +45,17 @@ class StdioRequest:
         app_state: dict[Any, Any] | None = None,
         *,
         tools: Literal["native", "code"] | None = None,
-        resources: Literal["native", "tool"] | None = None,
-        prompts: Literal["native", "resource", "tool"] | None = None,
+        resources: Literal["native", "tool", "code"] | None = None,
+        prompts: Literal["native", "resource", "tool", "code"] | None = None,
         extensions: Literal["native", "core"] | None = None,
     ) -> None:
         if tools is not None and tools not in TOOL_MODES:
             raise ValueError("tools must be native or code")
         self.tool_modes = frozenset({tools}) if tools else TOOL_MODES
-        if resources not in (None, "native", "tool"):
-            raise ValueError("resources must be native or tool")
-        if prompts not in (None, "native", "resource", "tool"):
-            raise ValueError("prompts must be native, resource or tool")
+        if resources not in (None, "native", "tool", "code"):
+            raise ValueError("resources must be native, tool or code")
+        if prompts not in (None, "native", "resource", "tool", "code"):
+            raise ValueError("prompts must be native, resource, tool or code")
         self.app: dict[Any, Any] = app_state if app_state is not None else {}
         self.resource_modes = frozenset({resources or "native"})
         if extensions not in (None, "native", "core"):
@@ -72,15 +72,17 @@ async def serve_stdio(
     adapters: AdapterSet | None = None,
     app_state: dict[Any, Any] | None = None,
     tools: Literal["native", "code"] | None = None,
-    resources: Literal["native", "tool"] | None = None,
-    prompts: Literal["native", "resource", "tool"] | None = None,
+    resources: Literal["native", "tool", "code"] | None = None,
+    prompts: Literal["native", "resource", "tool", "code"] | None = None,
     extensions: Literal["native", "core"] | None = None,
 ) -> None:
     """Serve an injectable reader/writer pair, without requiring process stdin/stdout."""
     adapters = adapters or AdapterSet.default()
     dispatcher = Dispatcher(registry)
-    if tools == "code" and registry.code_mode is None:
-        raise ValueError("tools=code requires CodeMode")
+    if "code" in (tools, resources, prompts) and (registry.code_mode is None or tools == "native"):
+        raise ValueError("The code interface requires CodeMode")
+    if "code" in (resources, prompts) and not registry.resource_tools:
+        raise ValueError("The code interface for resources and prompts requires resource_tools")
     request = StdioRequest(
         app_state, tools=tools, resources=resources, prompts=prompts, extensions=extensions
     )
@@ -236,8 +238,8 @@ async def run_stdio(
     adapters: AdapterSet | None = None,
     app_state: dict[Any, Any] | None = None,
     tools: Literal["native", "code"] | None = None,
-    resources: Literal["native", "tool"] | None = None,
-    prompts: Literal["native", "resource", "tool"] | None = None,
+    resources: Literal["native", "tool", "code"] | None = None,
+    prompts: Literal["native", "resource", "tool", "code"] | None = None,
     extensions: Literal["native", "core"] | None = None,
 ) -> None:
     """Serve `registry` over real stdin/stdout until stdin closes."""

@@ -8,15 +8,14 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
-from aiohttp_tiny_mcp import CallToolResult, Exchange, TextContent
+from aiohttp_tiny_mcp import CallToolResult, Exchange, NeedInput, NeedsInput, TextContent
 from aiohttp_tiny_mcp.protocol.core import LOG_LEVELS
 from aiohttp_tiny_mcp.protocol.models import CallToolParams, GetPromptParams, ReadResourceParams
 from aiohttp_tiny_mcp.server.resource_auth import resource_refusal, visible_resource
 from aiohttp_tiny_mcp.server.specs import ResourceSpec
-from aiohttp_tiny_mcp.server.tasks import stop
 
 from .catalogue import Catalogue, attribute
-from .dispatch import Operations
+from .dispatch import Operations, PendingCall
 from .functions import Function
 from .runtime import bounded_json, error_message, monty
 
@@ -44,7 +43,6 @@ class Bindings:
         self.ops = Operations(parent)
         self.remaining = mode.limits.max_calls
         self.slots = asyncio.Semaphore(mode.limits.concurrency)
-        self.active: set[asyncio.Task[Any]] = set()
         self.tools = {
             name: spec
             for name, spec in self.ops.tools().items()
@@ -58,17 +56,19 @@ class Bindings:
             raise RuntimeError("The program reached its call limit.")
         self.remaining -= 1
 
-    async def run(self, arguments: Any, invoke: Callable[[], Awaitable[Any]]) -> Any:
-        self.count_call()
+    async def run(
+        self, arguments: Any, invoke: Callable[[], Awaitable[Any]], *, resuming: bool = False
+    ) -> Any:
+        if not resuming:
+            self.count_call()
         limits = self.mode.limits
-        task = asyncio.current_task()
-        assert task is not None
-        self.active.add(task)
         try:
             bounded_json(arguments, limits.max_argument_bytes, "Arguments")
             async with self.slots:
                 try:
                     result = await invoke()
+                except NeedInput:
+                    raise
                 except (RuntimeError, ValueError) as exc:
                     raise RuntimeError(error_message(exc, limits.max_result_bytes)) from None
                 except Exception:
@@ -77,25 +77,49 @@ class Bindings:
             return result
         except ValueError as exc:
             raise RuntimeError(str(exc)) from None
-        finally:
-            self.active.discard(task)
-
-    async def aclose(self) -> None:
-        # A cancelled interpreter can leave host callbacks in the event loop.
-        self.remaining = 0
-        await stop(*self.active)
 
     async def call(self, *args: Any, **kwargs: Any) -> Any:
         if len(args) != 1 or not isinstance(args[0], str):
             raise RuntimeError("Use tools.call(name, **kwargs).")
         name = args[0]
-        if name not in self.tools:
-            raise RuntimeError("Tool unavailable.")
+        return await self.invoke(CallToolParams(name=name, arguments=kwargs))
+
+    async def resume(self, key: int, pending: NeedsInput) -> Any:
+        previous = PendingCall.model_validate(pending.state)
+        parent = self.ops.parent.call
+        for name in pending.requests:
+            wire = f"{key}:{name}"
+            if wire in parent.answers:
+                previous.answers[name] = parent.answers[wire]
+            if wire in parent.actions:
+                previous.actions[name] = parent.actions[wire]
+        return await self.invoke(previous.parameters(), previous)
+
+    async def invoke(
+        self,
+        params: CallToolParams | ReadResourceParams | GetPromptParams,
+        previous: PendingCall | None = None,
+    ) -> Any:
+        arguments: Any
+        if isinstance(params, CallToolParams):
+            if params.name not in self.tools:
+                raise RuntimeError("Tool unavailable.")
+            arguments = params.arguments
+        elif isinstance(params, ReadResourceParams):
+            parent = self.ops.parent
+            spec = visible_resource(parent.registry, parent.adapter, params.uri)
+            if spec is None or self.resource_address(spec) is None:
+                raise RuntimeError("Resource unavailable.")
+            arguments = params.uri
+        else:
+            if not self.has_prompt(params.name):
+                raise RuntimeError("Prompt unavailable.")
+            arguments = [params.name, params.arguments]
 
         async def invoke() -> Any:
-            return tool_value(await self.ops.invoke(CallToolParams(name=name, arguments=kwargs)))
+            return tool_value(await self.ops.invoke(params, previous))
 
-        return await self.run(kwargs, invoke)
+        return await self.run(arguments, invoke, resuming=previous is not None)
 
     def bind(self, name: str) -> Callable[..., Awaitable[Any]]:
         async def call(*args: Any, **kwargs: Any) -> Any:
@@ -121,14 +145,7 @@ class Bindings:
         return address if allowed is None or address in allowed else None
 
     async def read(self, uri: str) -> Any:
-        async def invoke() -> Any:
-            parent = self.ops.parent
-            spec = visible_resource(parent.registry, parent.adapter, uri)
-            if spec is None or self.resource_address(spec) is None:
-                raise RuntimeError("Resource unavailable.")
-            return tool_value(await self.ops.invoke(ReadResourceParams(uri=uri)))
-
-        return await self.run(uri, invoke)
+        return await self.invoke(ReadResourceParams(uri=uri))
 
     def has_prompt(self, name: str) -> bool:
         parent = self.ops.parent
@@ -141,13 +158,7 @@ class Bindings:
         )
 
     async def get(self, name: str, /, **kwargs: Any) -> Any:
-        async def invoke() -> Any:
-            if not self.has_prompt(name):
-                raise RuntimeError("Prompt unavailable.")
-            params = GetPromptParams(name=name, arguments=kwargs)
-            return tool_value(await self.ops.invoke(params))
-
-        return await self.run([name, kwargs], invoke)
+        return await self.invoke(GetPromptParams(name=name, arguments=kwargs))
 
     def host_function(self, fn: Function) -> Callable[..., Awaitable[Any]]:
         async def call(*args: Any, **kwargs: Any) -> Any:

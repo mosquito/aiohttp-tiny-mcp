@@ -11,6 +11,7 @@ from typing import Any
 
 from .hub import START, Cursor, Event, Hub
 from .sessions import SessionRecord, SessionStore
+from .snapshots import Snapshot
 
 try:
     from psycopg import sql
@@ -33,6 +34,17 @@ CREATE TABLE IF NOT EXISTS {sessions} (
     expires_at TIMESTAMPTZ NOT NULL
 );
 CREATE INDEX IF NOT EXISTS {sessions_expiry} ON {sessions} (expires_at);
+
+CREATE TABLE IF NOT EXISTS {snapshots} (
+    expires_at     TIMESTAMPTZ NOT NULL,
+    id             TEXT PRIMARY KEY NOT NULL,
+    engine         TEXT NOT NULL,
+    engine_version TEXT NOT NULL,
+    encoding       TEXT NOT NULL,
+    metadata       JSONB NOT NULL,
+    snapshot       BYTEA NOT NULL
+);
+CREATE INDEX IF NOT EXISTS {snapshots_expiry} ON {snapshots} (expires_at);
 
 CREATE TABLE IF NOT EXISTS {events} (
     id         BIGSERIAL PRIMARY KEY,
@@ -106,6 +118,10 @@ class PostgresStorage:
         return sql.Identifier(f"{self.prefix}_sessions")
 
     @property
+    def snapshots_table(self) -> sql.Identifier:
+        return sql.Identifier(f"{self.prefix}_code_mode_snapshots")
+
+    @property
     def events_table(self) -> sql.Identifier:
         return sql.Identifier(f"{self.prefix}_events")
 
@@ -124,6 +140,10 @@ class PostgresStorage:
                     await connection.execute(
                         sql.SQL(SCHEMA).format(
                             sessions=self.sessions_table,
+                            snapshots=self.snapshots_table,
+                            snapshots_expiry=sql.Identifier(
+                                f"{self.prefix}_code_mode_snapshots_expiry"
+                            ),
                             events=self.events_table,
                             sessions_expiry=sql.Identifier(f"{self.prefix}_sessions_expiry"),
                             events_topic=sql.Identifier(f"{self.prefix}_events_topic"),
@@ -147,15 +167,11 @@ class PostgresStorage:
             await self.delete_expired(connection)
 
     async def delete_expired(self, connection: Any) -> None:
-        await connection.execute(
-            sql.Composed(
-                [
-                    sql.SQL("DELETE FROM "),
-                    self.sessions_table,
-                    sql.SQL(" WHERE expires_at <= now()"),
-                ]
+        # Lock tables in the same order as schema setup.
+        for table in (self.sessions_table, self.snapshots_table):
+            await connection.execute(
+                sql.SQL("DELETE FROM {} WHERE expires_at <= now()").format(table)
             )
-        )
         await connection.execute(
             sql.Composed(
                 [
@@ -323,6 +339,50 @@ class PostgresSessionStore(SessionStore):
                 sql.SQL(" WHERE id = %s"),
             ]
         )
+
+    async def create_snapshot(self, key: str, record: Snapshot, ttl: int) -> bool:
+        pool = await self.storage.open()
+        async with pool.connection() as connection:
+            result = await connection.execute(
+                sql.SQL("""
+                    INSERT INTO {}
+                        (id, engine, engine_version, encoding, metadata, snapshot, expires_at)
+                        VALUES (%s, %s, %s, %s, %s, %s, now() + make_interval(secs => %s))
+                    ON CONFLICT (id) DO NOTHING
+                """).format(self.storage.snapshots_table),
+                (
+                    key,
+                    record.engine,
+                    record.engine_version,
+                    record.encoding,
+                    json.dumps(record.metadata),
+                    record.snapshot,
+                    ttl,
+                ),
+            )
+            return result.rowcount > 0
+
+    async def get_snapshot(self, key: str) -> Snapshot | None:
+        pool = await self.storage.open()
+        async with pool.connection() as connection:
+            result = await connection.execute(
+                sql.SQL("""SELECT engine, engine_version, encoding, metadata, snapshot
+                    FROM {} WHERE id = %s AND expires_at > now()""").format(
+                    self.storage.snapshots_table
+                ),
+                (key,),
+            )
+            row = await result.fetchone()
+        if row is None:
+            return None
+        return Snapshot(*row)
+
+    async def delete_snapshot(self, key: str) -> None:
+        pool = await self.storage.open()
+        async with pool.connection() as connection:
+            await connection.execute(
+                sql.SQL("DELETE FROM {} WHERE id = %s").format(self.storage.snapshots_table), (key,)
+            )
 
     async def create(self, session_id: str, data: Mapping[str, Any], *, ttl_seconds: int) -> bool:
         pool = await self.storage.open()

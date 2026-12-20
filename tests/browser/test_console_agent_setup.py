@@ -3,8 +3,11 @@ from __future__ import annotations
 import json
 
 import pytest
-from aiohttp.test_utils import BaseTestServer
+from aiohttp.test_utils import BaseTestServer, TestServer
 from playwright.async_api import Browser, BrowserContext, Page, Request, expect
+
+from aiohttp_tiny_mcp import Endpoint, Registry
+from aiohttp_tiny_mcp.console import Console
 
 pytestmark = [pytest.mark.timeout(60), pytest.mark.asyncio(loop_scope="session")]
 
@@ -301,3 +304,36 @@ async def test_agent_level_is_scoped_to_console_path_and_browser_storage(
         await other.locator("#add-agent").click()
         await expect(other.locator("#agent-level")).to_have_value("user")
         assert not [request for request in requests + other_requests if request.method == "POST"]
+
+
+async def test_code_mode_selection(context: BrowserContext) -> None:
+    pytest.importorskip("pydantic_monty")
+    from aiohttp_tiny_mcp.monty import CodeMode
+
+    app = Endpoint(Registry("test", "1", extensions=[CodeMode()])).app()
+    Console(code_mode=True).setup(app)
+    async with TestServer(app) as server:
+        page, _ = await open_console(context, server)
+        await page.locator("#endpoint").fill("/mcp?keep=a%20b")
+        await page.locator("#add-agent").click()
+        base = str(server.make_url("/mcp")) + "?keep=a%20b"
+        assert (await generated_server(page))["url"] == base
+        for field in ("tools", "resources", "prompts"):
+            await page.locator("#agent-" + field).select_option("code")
+        suffix = "&tools=code&resources=code&prompts=code"
+        assert (await generated_server(page))["url"] == base + suffix
+        await page.locator("#agent-method").select_option("codex")
+        assert suffix in await page.locator("#agent-code").input_value()
+        await page.set_viewport_size({"width": 390, "height": 844})
+        await expect(page.locator("#agent-tools")).to_be_in_viewport()
+        await page.locator("#agent-tools").select_option("native")
+        await expect(page.locator("#agent-copy")).to_be_disabled()
+        await page.locator("#agent-close").click()
+        await page.locator("#endpoint").fill("/mcp?keep=a%20b" + suffix)
+        await page.locator("#add-agent").click()
+        assert (await generated_server(page))["url"] == base + suffix
+        await page.locator("#agent-close").click()
+        await page.locator("#authenticate").click()
+        for field in ("tools", "resources", "prompts"):
+            control = page.locator(f'#endpoint-parameters [data-name="{field}"]')
+            await expect(control).to_have_value('"code"')

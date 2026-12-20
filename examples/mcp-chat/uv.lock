@@ -201,7 +201,7 @@ requires-dist = [
     { name = "aiosqlite", marker = "extra == 'sqlite'", specifier = ">=0.20" },
     { name = "psycopg", extras = ["binary", "pool"], marker = "extra == 'postgres'", specifier = ">=3" },
     { name = "pydantic", specifier = ">=2.13" },
-    { name = "pydantic-monty", marker = "extra == 'monty'", specifier = "==1.7.0" },
+    { name = "pydantic-monty", marker = "extra == 'monty'", specifier = "~=1.7.0" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'jwt'", specifier = ">=2.13" },
     { name = "pyyaml", marker = "extra == 'skills'", specifier = ">=6" },
     { name = "redis", marker = "extra == 'redis'", specifier = ">=5" },

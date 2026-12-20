@@ -1,6 +1,6 @@
 DEFAULT_GUIDE = """# Code Mode
 
-Pass Python source in `code`. Each call starts a fresh sandbox. The last
+Pass Python source in `code`. Each new program starts a fresh sandbox. The last
 expression gives the JSON result. Use string keys. The sandbox ignores `print`.
 
 ## Find available operations
@@ -68,6 +68,8 @@ The timeout includes queue time and host calls. The memory limit covers
 interpreter allocations. Host functions run outside that limit.
 
 Catch `ToolError` around a failed operation. This name is an alias for
-`RuntimeError`. If an operation needs user input, call it outside the program.
+`RuntimeError`. If a call needs input, answer through the client. A reply
+resumes the program. Waiting for input does not use program time.
+Send each reply once. A duplicate can repeat writes.
 Errors and timeouts do not undo writes. Check the result before you retry.
 """

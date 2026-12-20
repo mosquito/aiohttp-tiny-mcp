@@ -41,7 +41,7 @@ async def test_console_declares_query_fields_for_the_authentication_mode(
     query = endpoint["query"]
     # The console adds the options that each endpoint of the library reads
     # after the fields of the application. This test checks the fields only.
-    options = {"resources", "prompts", "extensions"}
+    options = {"resources", "prompts", "extensions", "tools"}
     names = list(query["properties"])
     assert set(names[len(names) - len(options) :]) == options
     fields = {name: query["properties"][name] for name in names if name not in options}

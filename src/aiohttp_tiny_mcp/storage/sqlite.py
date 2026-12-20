@@ -12,6 +12,7 @@ from typing import Any
 
 from .hub import START, Cursor, Event, Hub
 from .sessions import SessionRecord, SessionStore
+from .snapshots import Snapshot
 
 try:
     import aiosqlite
@@ -30,6 +31,17 @@ CREATE TABLE IF NOT EXISTS mcp_sessions (
     expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS mcp_sessions_expiry ON mcp_sessions (expires_at);
+
+CREATE TABLE IF NOT EXISTS mcp_code_mode_snapshots (
+    expires_at     INTEGER NOT NULL,
+    id             TEXT PRIMARY KEY NOT NULL,
+    engine         TEXT NOT NULL,
+    engine_version TEXT NOT NULL,
+    encoding       TEXT NOT NULL,
+    metadata       TEXT NOT NULL,
+    snapshot       BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mcp_code_mode_snapshots_expiry ON mcp_code_mode_snapshots (expires_at);
 
 CREATE TABLE IF NOT EXISTS mcp_events (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -123,6 +135,8 @@ class SqliteStorage:
 
     async def sweep(self) -> None:
         """Remove what has expired. Safe to call at any time, from any worker."""
+        async with self.execute(f"DELETE FROM mcp_code_mode_snapshots WHERE expires_at <= {NOW}"):
+            pass
         async with self.execute(f"DELETE FROM mcp_sessions WHERE expires_at <= {NOW}"):
             pass
         async with self.execute(
@@ -158,6 +172,41 @@ class SqliteSessionStore(SessionStore):
 
     def __init__(self, storage: SqliteStorage) -> None:
         self.storage = storage
+
+    async def create_snapshot(self, key: str, record: Snapshot, ttl: int) -> bool:
+        async with self.storage.execute(
+            f"""
+            INSERT INTO mcp_code_mode_snapshots
+                (id, engine, engine_version, encoding, metadata, snapshot, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, {NOW} + ?)
+            ON CONFLICT(id) DO NOTHING
+            """,
+            (
+                key,
+                record.engine,
+                record.engine_version,
+                record.encoding,
+                json.dumps(record.metadata),
+                record.snapshot,
+                ttl,
+            ),
+        ) as cursor:
+            return cursor.rowcount > 0
+
+    async def get_snapshot(self, key: str) -> Snapshot | None:
+        async with self.storage.execute(
+            f"""SELECT engine, engine_version, encoding, metadata, snapshot
+                FROM mcp_code_mode_snapshots WHERE id = ? AND expires_at > {NOW}""",
+            (key,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        if row is None:
+            return None
+        return Snapshot(row[0], row[1], row[2], json.loads(row[3]), row[4])
+
+    async def delete_snapshot(self, key: str) -> None:
+        async with self.storage.execute("DELETE FROM mcp_code_mode_snapshots WHERE id = ?", (key,)):
+            pass
 
     async def create(self, session_id: str, data: Mapping[str, Any], *, ttl_seconds: int) -> bool:
         async with self.storage.execute(
