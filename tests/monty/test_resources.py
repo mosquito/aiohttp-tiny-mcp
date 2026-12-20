@@ -3,7 +3,8 @@ import json
 import pytest
 from pydantic import BaseModel
 
-from aiohttp_tiny_mcp import Authorization, Exchange, Registry, StaticVerifier
+from aiohttp_tiny_mcp import Authorization, Exchange, Registry, StaticVerifier, elicit
+from aiohttp_tiny_mcp.testing import connect
 
 pytest.importorskip("pydantic_monty")
 from aiohttp_tiny_mcp.monty import CodeMode  # noqa: E402
@@ -39,7 +40,11 @@ def server(**settings):
 
     @registry.prompt
     async def interactive(args: Empty, ex: Exchange):
-        await ex.ask("answer", {"method": "elicitation/create", "params": {}})
+        return (await ex.ask("answer", elicit("Prompt?"))).action.value
+
+    @registry.resource("data://ask")
+    async def ask(args: Empty, ex: Exchange):
+        return (await ex.ask("answer", elicit("Resource?"))).action.value
 
     return registry
 
@@ -82,7 +87,18 @@ async def test_access_and_limits(run_code):
             'import tools\nawait tools.call("mcp_resources_read", uri="data://config")',
             "unavailable",
         ),
-        ({}, 'import prompts\nawait prompts.get("interactive")', "directly"),
         ({"max_calls": 1}, read + "\n" + prompt, "call limit"),
     ):
         assert message in await run_code(server(**mode), code, error=True)
+
+
+async def test_prompt_and_resource_input():
+    code = """
+import prompts, resources
+p = await prompts.get("interactive")
+r = await resources.read("data://ask")
+[p["messages"][0]["content"]["text"], r["contents"][0]["text"]]
+"""
+    async with connect(server(), answers={"Prompt": {}, "Resource": None}) as client:
+        result = await client.call_tool("code_mode", {"code": code})
+        assert result.structured_content == ["accept", "decline"]

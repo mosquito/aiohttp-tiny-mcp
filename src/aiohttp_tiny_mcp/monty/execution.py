@@ -9,11 +9,12 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, NonNegativeInt, PositiveFloat
 
-from aiohttp_tiny_mcp import NeedInput, NeedsInput
+from aiohttp_tiny_mcp import Exchange, NeedInput, NeedsInput
 from aiohttp_tiny_mcp.server.tasks import stop
 
 from .bindings import Bindings
-from .runtime import Runtime, monty
+from .dispatch import PendingCall
+from .runtime import Runtime, bounded_json, monty
 
 
 class Checkpoint(BaseModel):
@@ -22,6 +23,56 @@ class Checkpoint(BaseModel):
     pending: dict[int, NeedsInput]
     remaining: NonNegativeInt
     seconds: PositiveFloat
+
+    def requests(self):
+        return {
+            f"{key}:{name}": request
+            for key, pending in self.pending.items()
+            for name, request in pending.requests.items()
+        }
+
+
+def context(ex: Exchange, bindings: Bindings) -> dict[str, Any]:
+    principal = ex.principal
+    return {
+        "owner": principal.identity if principal else None,
+        "scopes": sorted(principal.scopes) if principal else [],
+        "version": monty.__version__,
+        "protocol": ex.adapter.version,
+        "limits": bindings.mode.limits.model_dump(),
+    }
+
+
+def restore(ex: Exchange, bindings: Bindings) -> Checkpoint | None:
+    if ex.state is None and not ex.call.answers and not ex.call.actions:
+        return None
+    invalid = ValueError("Invalid Code Mode request state.")
+    if not ex.adapter.carries_state or not isinstance(ex.state, dict):
+        raise invalid
+    if ex.state.get("context") != context(ex, bindings):
+        raise invalid
+    try:
+        saved = Checkpoint.model_validate(ex.state["checkpoint"])
+        for pending in saved.pending.values():
+            PendingCall.model_validate(pending.state).parameters()
+    except (KeyError, ValueError):
+        raise invalid from None
+    if (
+        not saved.pending
+        or saved.remaining > bindings.mode.limits.max_calls
+        or saved.seconds > bindings.mode.limits.timeout
+        or not all(ex.answered(key) for key in saved.requests())
+    ):
+        raise invalid
+    return saved
+
+
+def suspend(ex: Exchange, bindings: Bindings, saved: Checkpoint) -> NeedInput:
+    limits = bindings.mode.limits
+    state = {"context": context(ex, bindings), "checkpoint": saved.model_dump(mode="json")}
+    # Allow for base64 expansion and the source in the snapshot.
+    bounded_json(state, 2 * (limits.memory_limit + limits.max_code_bytes), "Saved program")
+    return NeedInput(saved.requests(), state)
 
 
 async def answer(
@@ -73,9 +124,12 @@ async def execute(
             else:
                 assert resume is not None
                 bindings.remaining = checkpoint.remaining
-                step = await session.load_snapshot(
-                    checkpoint.snapshot, os=bindings.handle_os, print_callback=lambda *_: None
-                )
+                try:
+                    step = await session.load_snapshot(
+                        checkpoint.snapshot, os=bindings.handle_os, print_callback=lambda *_: None
+                    )
+                except (ValueError, RuntimeError, monty.MontyError):
+                    raise ValueError("Invalid Code Mode snapshot.") from None
                 if (
                     not isinstance(step, monty.AsyncFutureSnapshot)
                     or set(step.pending_call_ids) != checkpoint.pending.keys()

@@ -17,21 +17,35 @@ from aiohttp_tiny_mcp import (
     Operation,
     Outcome,
 )
-from aiohttp_tiny_mcp.protocol.core import Call, InputRequest, Rejected
+from aiohttp_tiny_mcp.protocol.core import AnswerAction, Call, InputRequest, Rejected
 from aiohttp_tiny_mcp.protocol.models import CallToolParams, GetPromptParams, ReadResourceParams
 from aiohttp_tiny_mcp.server.dispatcher import Dispatcher, refusal
 from aiohttp_tiny_mcp.server.extension_tools import extension_tools
+from aiohttp_tiny_mcp.server.resource_tools import prompt_modes, resource_modes, tool_modes
 from aiohttp_tiny_mcp.server.specs import ToolSpec
 from aiohttp_tiny_mcp.server.task_tools import task_forms
 
 DIRECT = "This operation needs input. Call it directly outside code_mode."
 
 
-class ChildExchange(Exchange):
-    def refuse_input_after_task(self) -> None:
-        # A request for input can restart a handler that already changed data.
-        raise NeedInput({})
+class PendingCall(BaseModel):
+    operation: Operation
+    params: dict[str, Any]
+    state: Any
+    answers: dict[str, Any]
+    actions: dict[str, AnswerAction]
 
+    def parameters(self) -> CallToolParams | ReadResourceParams | GetPromptParams:
+        if self.operation is Operation.CALL_TOOL:
+            return CallToolParams.model_validate(self.params)
+        if self.operation is Operation.READ_RESOURCE:
+            return ReadResourceParams.model_validate(self.params)
+        if self.operation is Operation.GET_PROMPT:
+            return GetPromptParams.model_validate(self.params)
+        raise ValueError("Invalid pending operation.")
+
+
+class ChildExchange(Exchange):
     async def push(
         self, key: str, request: InputRequest, *, timeout: float | None = None
     ) -> Mapping[str, Any]:
@@ -68,13 +82,15 @@ class Operations(Dispatcher):
             if ex.call.operation is Operation.GET_PROMPT:
                 return await self.get_prompt(ex)
             return Failure(FailureKind.UNKNOWN_METHOD, "Operation unavailable.")
-        except NeedInput:
-            return Failure(FailureKind.INPUT_UNSUPPORTED, DIRECT)
+        except NeedInput as exc:
+            return NeedsInput(exc.requests, exc.state)
         except Rejected as exc:
             return exc.failure
 
     async def invoke(
-        self, params: CallToolParams | ReadResourceParams | GetPromptParams
+        self,
+        params: CallToolParams | ReadResourceParams | GetPromptParams,
+        previous: PendingCall | None = None,
     ) -> BaseModel:
         parent = self.parent
         if parent.cancelled.is_set():
@@ -97,6 +113,9 @@ class Operations(Dispatcher):
             progress_token=parent.call.progress_token,
             log_level=parent.log_level,
             raw=params.wire(),
+            answers=previous.answers if previous else {},
+            actions=previous.actions if previous else {},
+            state=previous.state if previous else None,
         )
         child = ChildExchange(self.registry, parent.request, parent.adapter, call, parent.session)
         child.principal = parent.principal
@@ -105,7 +124,28 @@ class Operations(Dispatcher):
         child.sse = parent.sse
         outcome = await self.run(child)
         if isinstance(outcome, NeedsInput):
-            raise RuntimeError(DIRECT)
+            if (
+                parent.call.target == "code_mode"
+                and parent.adapter.carries_state
+                and outcome.requests
+                and not self.undeclared(child, NeedInput(outcome.requests))
+            ):
+                saved = PendingCall(
+                    operation=operation,
+                    params=params.wire(),
+                    state=outcome.state,
+                    answers=dict(call.answers),
+                    actions=dict(call.actions),
+                )
+                raise NeedInput(outcome.requests, saved.model_dump(mode="json"))
+            modes = {
+                Operation.CALL_TOOL: tool_modes,
+                Operation.GET_PROMPT: prompt_modes,
+                Operation.READ_RESOURCE: resource_modes,
+            }
+            if "native" in modes[operation](self.registry, parent.request):
+                raise RuntimeError(DIRECT)
+            raise RuntimeError("This operation needs input that this connection cannot provide.")
         if isinstance(outcome, Failure):
             raise RuntimeError(outcome.message)
         return outcome.result

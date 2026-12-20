@@ -210,4 +210,22 @@ operations.
 - Process memory can exceed `memory_limit`. Limit the server process with the
   operating system or a container when callers are not trusted.
 
-If an operation needs user input, call it directly outside the program.
+## User input
+
+A nested tool, prompt or resource can ask for input. For a multi-round trip
+request (MRTR), the server saves a Monty snapshot and releases the worker.
+The client sends the same program with the returned `requestState` and
+the answers in `inputResponses`. The library client does this for you
+when you supply an answer callback.
+
+The program continues at the pending call. Its handler can start again.
+Put irreversible work in that handler after its last question. Send each
+reply once. If two nodes receive the same reply at the same time, both
+can continue the program and repeat writes after the pause.
+
+Use a trusted shared session store for several workers or nodes. Only the
+server stores snapshots. Use the same caller, scopes, protocol revision,
+Monty version and limits across rounds. The saved JSON can use up to
+`2 * (memory_limit + max_code_bytes)` bytes. The request state expires
+after `request_state_ttl_seconds`. Waiting for a reply does not use or reset
+the remaining execution time.
