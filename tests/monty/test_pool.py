@@ -10,6 +10,7 @@ from aiohttp_tiny_mcp.testing import connect, over_http
 
 monty = pytest.importorskip("pydantic_monty")
 from aiohttp_tiny_mcp.monty import CodeMode  # noqa: E402
+from aiohttp_tiny_mcp.monty.runtime import Runtime  # noqa: E402
 
 
 def server(**settings):
@@ -50,6 +51,15 @@ def test_time_source(monkeypatch, platform, option, expected):
     assert mode.limits.time_source == mode.limits.budget()["time_source"] == expected
     registry = Registry("test", "1", extensions=[mode])
     assert registry.code_mode.time_source == expected
+
+
+@pytest.mark.parametrize(("platform", "expected"), [("linux", "cpu"), ("darwin", "wall")])
+def test_runtime_defaults(monkeypatch, platform, expected):
+    monkeypatch.setattr("sys.platform", platform)
+    registry = Registry("test", "1")
+    runtime = Runtime(32, 60, frozenset(), registry.request_state, pool=None, pool_owner=True)
+    assert runtime.user_concurrency == 4
+    assert runtime.time_source == expected
 
 
 @pytest.mark.skipif(

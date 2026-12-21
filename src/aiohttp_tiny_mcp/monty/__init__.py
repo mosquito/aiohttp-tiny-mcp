@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import sys
 from collections.abc import Callable, Set
 from typing import Any, ClassVar, Literal, TypeVar
 from uuid import uuid4
@@ -17,7 +16,7 @@ from .execution import Execute, restore
 from .functions import RESERVED, Function, Modules, check_name
 from .guide import DEFAULT_GUIDE
 from .resources import publish
-from .runtime import TIMEOUT, Runtime, bounded_json, error_message, monty
+from .runtime import TIMEOUT, Runtime, bounded_json, default_time_source, error_message, monty
 
 __all__ = ["CodeMode", "Execute"]
 
@@ -123,8 +122,7 @@ class CodeMode(Extension):
         if pool is None and max_processes is None:
             max_processes = 32
         if pool is None and time_source is None:
-            # Monty supports CPU time only on Linux.
-            time_source = "cpu" if sys.platform.startswith("linux") else "wall"
+            time_source = default_time_source()
         self.pool = pool
         self.pool_owner = pool is None or pool_owner
         publish(self)

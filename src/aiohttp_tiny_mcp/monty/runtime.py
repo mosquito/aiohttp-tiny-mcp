@@ -62,6 +62,11 @@ def bounded_json(value: Any, limit: int, label: str) -> str:
     return data.decode()
 
 
+def default_time_source() -> Literal["wall", "cpu"]:
+    # Monty supports CPU time only on Linux.
+    return "cpu" if sys.platform.startswith("linux") else "wall"
+
+
 class Runtime:
     def __init__(
         self,
@@ -72,14 +77,14 @@ class Runtime:
         *,
         pool: monty.AsyncMonty | None,
         pool_owner: bool,
-        user_concurrency: int,
-        time_source: Literal["wall", "cpu"],
+        user_concurrency: int = 4,
+        time_source: Literal["wall", "cpu"] | None = None,
     ) -> None:
         self.states = SnapshotStates(states.store, min(states.ttl_seconds, 60))
         self.addresses = addresses
         self.max_processes = max_processes
         self.user_concurrency = user_concurrency
-        self.time_source = time_source
+        self.time_source = time_source or default_time_source()
         self.timeout = timeout
         self.supplied_pool = pool
         self.pool_owner = pool_owner
