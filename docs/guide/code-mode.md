@@ -592,18 +592,23 @@ Call `sandbox.budget()` to inspect configured limits. Set these options on `Code
 | Option | Default | Scope |
 | --- | ---: | --- |
 | `max_processes` | 32 | Workers per registry and event loop in each server process |
-| `max_calls` | 32 | MCP operations, application functions and all `sandbox` calls per program |
+| `max_calls` | 1024 | MCP operations, application functions and all `sandbox` calls per program |
 | `max_suspensions` | Automatic | Host calls, future resolutions and other Monty events per program |
 | `concurrency` | 8 | Concurrent calls in a program |
-| `timeout` | 30 s | Time in the worker queue, the program and host calls. The timer stops for user input. |
-| `memory_limit` | 32 MiB | Interpreter allocations |
+| `timeout` | 60 s | Time in the worker queue, the program and host calls. The timer stops for user input. |
+| `memory_limit` | 64 MiB | Interpreter allocations |
 | `max_code_bytes` | 64 KiB | UTF-8 source |
 | `max_argument_bytes` | 256 KiB | JSON arguments per call |
-| `max_result_bytes` | 256 KiB | JSON result per call |
+| `max_result_bytes` | 1 MiB | JSON result per call |
 | `max_output_bytes` | 256 KiB | Final JSON value |
 
-By default, `max_suspensions` is `max(1024, 3 * max_calls)`. For example,
-`CodeMode(max_calls=10_000)` allows 30,000 suspensions. Set a positive
+The higher call limit also applies to tools that write data. Set a lower
+`max_calls` if necessary. A node cannot resume a saved program if its
+limits differ from the saved limits. Before you change the limits, let
+pending requests finish or expire.
+
+By default, `max_suspensions` is `max(1024, 4 * max_calls)`. For example,
+`CodeMode(max_calls=10_000)` allows 40,000 suspensions. Set a positive
 `max_suspensions` to override this value. A low limit can stop a program
 before it reaches `max_calls`. Use `sandbox.budget()` to see the effective limits.
 

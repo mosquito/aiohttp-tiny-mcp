@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from pydantic import BaseModel
 
 from aiohttp_tiny_mcp import Registry
 from aiohttp_tiny_mcp.testing import connect
@@ -41,7 +42,44 @@ limits
 """,
     )
     assert budget["max_calls"] == 10_000
-    assert budget["max_suspensions"] == 30_000
+    assert budget["max_suspensions"] == 40_000
+
+
+class Size(BaseModel):
+    size: int = 1
+
+
+async def test_default_call_limit(run_code):
+    registry = Registry("test", "1", extensions=[CodeMode()])
+    calls = 0
+
+    @registry.tool
+    async def count(args: Size):
+        nonlocal calls
+        calls += 1
+        return calls
+
+    program = "import tools\nfor i in range(1024):\n    result = await tools.count()\n"
+    assert await run_code(registry, program + "result") == 1024
+    calls = 0
+    assert "call limit" in await run_code(registry, program + "await tools.count()", error=True)
+    assert calls == 1024
+
+
+async def test_default_result_limits(run_code):
+    registry = Registry("test", "1", extensions=[CodeMode()])
+
+    @registry.tool
+    async def data(args: Size):
+        return "a" * args.size
+
+    # The JSON string includes two quotation marks.
+    code = "import tools\nlen(await tools.data(size=1048574))"
+    assert await run_code(registry, code) == 1048574
+    error = await run_code(registry, code.replace("1048574", "1048575"), error=True)
+    assert "Result exceeds 1048576 bytes" in error
+    error = await run_code(registry, "'a' * 262143", error=True)
+    assert "Output exceeds 262144 bytes" in error
 
 
 @pytest.mark.parametrize("code", ["{1: 'a', '1': 'b'}", "[{None: 1}]", "{'x': {2.5: 1}}"])
