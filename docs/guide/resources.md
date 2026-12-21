@@ -141,8 +141,8 @@ The setting applies to each request, including discovery and notification stream
 
 Repeated values are accepted. Empty or unknown values return HTTP 400.
 Other endpoint query parameters are preserved. On legacy HTTP+SSE, the advertised
-POST URL carries the selected modes. To use the tools over stdio, pass
-`resources="tool"` to [the launch function](../deployment/transports.md#stdio).
+POST URL carries the selected modes. Over [stdio](../deployment/transports.md#stdio),
+pass `resources="tool"` for tools only or `resources={"native", "tool"}` for both modes.
 
 Tool mode exposes two names through `tools/list`:
 

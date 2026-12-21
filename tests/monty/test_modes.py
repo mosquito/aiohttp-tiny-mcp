@@ -67,7 +67,7 @@ async def test_existing_registry():
             await serve_stdio(registry, asyncio.StreamReader(), lambda reply: None, tools=choice)
 
 
-@pytest.mark.parametrize("tools", ["native", "code", None])
+@pytest.mark.parametrize("tools", ["native", "code", {"native", "code"}, None])
 async def test_stdio_selection(tools):
     source = f"""
 import asyncio
@@ -85,7 +85,7 @@ asyncio.run(run_stdio(registry,tools={tools!r}))
     async with StdioClient.spawn(sys.executable, "-c", source) as client:
         expected = (
             {"native", "code_mode"}
-            if tools is None
+            if tools is None or tools == {"native", "code"}
             else {"native" if tools == "native" else "code_mode"}
         )
         await check(client, expected)
@@ -161,6 +161,20 @@ asyncio.run(run_stdio(registry, tools="code", resources="code", prompts="code"))
 """
     async with StdioClient.spawn(sys.executable, "-c", source) as client:
         await single_tool(client)
+
+
+@pytest.mark.parametrize("option", ["resources", "prompts"])
+async def test_mixed_code_modes_require_an_available_interface(option):
+    for enabled in (True, False):
+        registry = Registry("test", "1", resource_tools=enabled, extensions=[CodeMode()])
+        with pytest.raises(ValueError, match="CodeMode" if enabled else "resource_tools"):
+            await serve_stdio(
+                registry,
+                asyncio.StreamReader(),
+                lambda reply: None,
+                tools={"native"} if enabled else "code",
+                **{option: {"code", "native"}},
+            )
 
 
 @pytest.mark.parametrize("option", ["resources", "prompts"])

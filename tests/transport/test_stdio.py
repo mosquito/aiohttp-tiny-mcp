@@ -16,7 +16,8 @@ from pydantic import BaseModel
 
 from aiohttp_tiny_mcp import ClientError, Exchange, Registry, StdioClient
 from aiohttp_tiny_mcp.protocol.selection import AdapterSet
-from aiohttp_tiny_mcp.server.stdio import serve_stdio, stdin_reader
+from aiohttp_tiny_mcp.server import stdio
+from aiohttp_tiny_mcp.server.stdio import StdioRequest, serve_stdio, stdin_reader
 from aiohttp_tiny_mcp.testing import connect
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(10)]
@@ -102,10 +103,75 @@ asyncio.run(run_stdio(registry, resources={resources!r}, prompts={prompts!r}))
             assert "prompt message" in read.content[0].text
 
 
-@pytest.mark.parametrize("option", ["resources", "prompts", "extensions"])
-async def test_serve_stdio_rejects_an_unknown_mode(option):
+async def test_run_stdio_matches_http_options(registry, client, monkeypatch):
+    messages = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26"},
+        },
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 3, "method": "resources/templates/list"},
+        {"jsonrpc": "2.0", "id": 4, "method": "prompts/list"},
+    ]
+    url = "/mcp?mcp=2025-11-25&resources=native&resources=tool&prompts=resource&prompts=native"
+    expected = []
+    for message in messages:
+        response = await client.post(url, json=message)
+        expected.append((await response.json())["result"])
+
+    async def reader():
+        return feed(*messages)
+
+    replies = []
+    monkeypatch.setattr(stdio, "stdin_reader", reader)
+    monkeypatch.setattr(stdio, "write_stdout", replies.append)
+    await stdio.run_stdio(
+        registry,
+        mcp="2025-11-25",
+        resources={"native", "tool"},
+        prompts={"native", "resource"},
+    )
+    assert [reply["result"] for reply in replies] == expected
+    assert expected[0]["protocolVersion"] == "2025-11-25"
+    assert "mcp_resources_read" in {tool["name"] for tool in expected[1]["tools"]}
+    assert any(
+        item["uriTemplate"].startswith("prompt://greet")
+        for item in expected[2]["resourceTemplates"]
+    )
+
+
+@pytest.mark.parametrize("option", ["tools", "resources", "prompts", "extensions"])
+@pytest.mark.parametrize("value", ["unknown", {"native", "unknown"}])
+async def test_serve_stdio_rejects_an_unknown_mode(option, value):
     with pytest.raises(ValueError, match=option):
-        await serve_stdio(Registry("test", "1"), feed(), lambda reply: None, **{option: "unknown"})
+        await serve_stdio(Registry("test", "1"), feed(), lambda reply: None, **{option: value})
+
+
+@pytest.mark.parametrize("mcp", ["", "1999-01-01", "2025-11-25"])
+async def test_stdio_pin_must_be_in_the_adapter_set(mcp):
+    adapters = AdapterSet([AdapterSet.default().by_version["2025-03-26"]])
+    with pytest.raises(ValueError, match="mcp"):
+        await serve_stdio(
+            Registry("test", "1"), feed(), lambda reply: None, adapters=adapters, mcp=mcp
+        )
+
+
+async def test_stdio_pin_still_checks_version_metadata():
+    ping = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+    meta = {"io.modelcontextprotocol/protocolVersion": 1}
+    replies = []
+    reader = feed(ping, {**ping, "id": 2, "params": {"_meta": meta}})
+    await serve_stdio(Registry("test", "1"), reader, replies.append, mcp="2025-11-25")
+    assert replies[0]["result"] == {}
+    assert "protocol version" in replies[1]["error"]["message"]
+
+
+async def test_stdio_extension_modes():
+    assert StdioRequest().extensions is None
+    assert StdioRequest(extensions="native").extensions == "native"
+    assert StdioRequest(extensions={"native", "core"}).extensions == "core"
 
 
 @pytest.mark.parametrize("version", AdapterSet.default().versions)

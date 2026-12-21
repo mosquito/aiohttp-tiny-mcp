@@ -307,16 +307,43 @@ if __name__ == "__main__":
 It reads until its input closes, so there is nothing to stop and no port to
 choose. The host that launched it owns its lifetime.
 
-Use `run_stdio(registry, resources="tool")` for clients that read data through
-[resource tools](../guide/resources.md#access-through-tools). For clients
-without native prompts, use `run_stdio(registry, prompts="resource")` to add
-[prompt addresses](../guide/prompts.md#clients-without-native-prompts) to the
-resource catalogue, or `prompts="tool"` to give the prompt tools. Use `run_stdio(registry, extensions="core")`
-to give [the extensions as core features](../guide/extension-compatibility.md#the-extensions-option)
-on `2026-07-28`. `serve_stdio()` accepts the same keywords.
-Omit a keyword, or pass `None` or `"native"`, for its native mode.
+Use the same revision and interface options with `run_stdio()` and
+`serve_stdio()`. Use a string for one mode or a set for several modes.
+For example, `resources={"native", "tool"}` has the same effect as
+`?resources=native&resources=tool` over HTTP.
 
-`Registry(resource_tools=False)` disables the `resources` and `prompts` modes.
+To select a revision and combine modes, replace the last two lines of
+`server.py` with this code.
+
+<!-- name: test_transports_stdio -->
+```python
+if __name__ == "__main__":
+    asyncio.run(
+        run_stdio(
+            registry,
+            mcp="2025-11-25",
+            resources={"native", "tool"},
+            prompts={"native", "resource"},
+        )
+    )
+```
+
+| Option | Values | Default |
+| --- | --- | --- |
+| [`mcp`](../reference/selection.md#the-mcp-pin) | One revision from `adapters` | Select the revision automatically |
+| [`tools`](../guide/code-mode.md#show-only-one-tool) | `native`, `code` | Native tools and Code Mode if registered |
+| [`resources`](../guide/resources.md#access-through-tools) | `native`, `tool`, `code` | Native resources |
+| [`prompts`](../guide/prompts.md#clients-without-native-prompts) | `native`, `resource`, `tool`, `code` | Native prompts |
+| [`extensions`](../guide/extension-compatibility.md#the-extensions-option) | `native`, `core` | Show tools for each extension the client does not declare |
+
+Omit an option or pass `None` to use its default. An empty set also selects
+the default modes. On `2026-07-28`, `core` takes precedence if you select both
+extension modes. Older revisions always show extension tools.
+
+The `code` mode requires Code Mode and a visible `code_mode` tool.
+`Registry(resource_tools=False)` disables the `resources` and `prompts` options.
+The stdio server raises `ValueError` at startup for an unknown mode, an
+unavailable revision or an unavailable `code` mode.
 
 It is not a reduced transport. Subscriptions, questions, logging, progress and
 cancellation all work there. Two things follow from having one channel instead

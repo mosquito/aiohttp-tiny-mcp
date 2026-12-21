@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
@@ -34,6 +35,12 @@ NATIVE = frozenset({"native"})
 TOOL_MODES = frozenset({"native", "code"})
 
 
+def mode_set(values: Collection[str] | None) -> frozenset[str]:
+    if values is None:
+        return frozenset()
+    return frozenset({values}) if isinstance(values, str) else frozenset(values)
+
+
 def tool_modes(registry: Registry, request: RequestLike) -> frozenset[str]:
     """Select the outer tool interface. The inner catalogue uses separate filters."""
     if registry.code_mode is None:
@@ -42,9 +49,13 @@ def tool_modes(registry: Registry, request: RequestLike) -> frozenset[str]:
         from .stdio import StdioRequest
 
         return request.tool_modes if isinstance(request, StdioRequest) else TOOL_MODES
-    modes = frozenset(request.query.getall("tools", []))
+    return select_tools(request.query.getall("tools", []))
+
+
+def select_tools(values: Collection[str] | None) -> frozenset[str]:
+    modes = mode_set(values)
     if not modes <= TOOL_MODES:
-        raise web.HTTPBadRequest(text="tools must be native or code")
+        raise ValueError("tools must be native or code")
     return modes or TOOL_MODES
 
 
@@ -63,26 +74,33 @@ def resource_modes(registry: Registry, request: RequestLike) -> frozenset[str]:
         from .stdio import StdioRequest
 
         return request.resource_modes if isinstance(request, StdioRequest) else NATIVE
-    modes = frozenset(request.query.getall("resources", ["native"]))
+    return select_resources(request.query.getall("resources", []))
+
+
+def select_resources(values: Collection[str] | None) -> frozenset[str]:
+    modes = mode_set(values)
     if not modes <= {"native", "tool", "code"}:
-        raise web.HTTPBadRequest(text="resources must be native, tool or code")
-    return modes
+        raise ValueError("resources must be native, tool or code")
+    return modes or NATIVE
 
 
 def extensions_option(request: RequestLike) -> str | None:
     """Give the `extensions` option of the connection, or None where it has none.
 
-    The option selects the form of the extensions on a revision that has
-    native extensions: `native` gives their methods only, and `core` also
-    gives their tools.
+    On revisions with native extensions, `native` hides extension tools.
+    With `core`, the server hides extension declarations and shows the tools.
     """
     if not isinstance(request, web.Request):
         from .stdio import StdioRequest
 
         return request.extensions if isinstance(request, StdioRequest) else None
-    modes = frozenset(request.query.getall("extensions", []))
+    return select_extensions(request.query.getall("extensions", []))
+
+
+def select_extensions(values: Collection[str] | None) -> str | None:
+    modes = mode_set(values)
     if not modes <= {"native", "core"}:
-        raise web.HTTPBadRequest(text="extensions must be native or core")
+        raise ValueError("extensions must be native or core")
     if "core" in modes:
         return "core"
     return "native" if modes else None
@@ -101,22 +119,31 @@ def prompt_modes(registry: Registry, request: RequestLike) -> frozenset[str]:
         from .stdio import StdioRequest
 
         return request.prompt_modes if isinstance(request, StdioRequest) else NATIVE
-    modes = frozenset(request.query.getall("prompts", ["native"]))
+    return select_prompts(request.query.getall("prompts", []))
+
+
+def select_prompts(values: Collection[str] | None) -> frozenset[str]:
+    modes = mode_set(values)
     if not modes <= {"native", "resource", "tool", "code"}:
-        raise web.HTTPBadRequest(text="prompts must be native, resource, tool or code")
-    return modes
+        raise ValueError("prompts must be native, resource, tool or code")
+    return modes or NATIVE
 
 
 def check_options(registry: Registry, request: RequestLike) -> None:
     """Refuse a connection whose form options have an unknown value."""
-    tools = tool_modes(registry, request)
-    resources = resource_modes(registry, request)
-    prompts = prompt_modes(registry, request)
-    if ("code" in resources or "code" in prompts) and (
-        registry.code_mode is None or "code" not in tools
-    ):
-        raise web.HTTPBadRequest(text="The code interface requires Code Mode")
-    extensions_option(request)
+    try:
+        tools = tool_modes(registry, request)
+        resources = resource_modes(registry, request)
+        prompts = prompt_modes(registry, request)
+        extensions_option(request)
+        if ("code" in resources or "code" in prompts) and (
+            registry.code_mode is None or "code" not in tools
+        ):
+            raise ValueError("The code interface requires CodeMode")
+    except ValueError as exc:
+        if isinstance(request, web.Request):
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        raise
 
 
 def request_capabilities(

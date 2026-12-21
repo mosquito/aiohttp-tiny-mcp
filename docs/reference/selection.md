@@ -28,8 +28,7 @@ Executed once per POST.
 5. **The method is `initialize`** -- select the supported handshake revision
    requested in `params.protocolVersion`. For an unknown or malformed value,
    select the stable revision to negotiate a fallback or report the error.
-   The result names the requested revision only if the server serves it.
-   If not, it names the revision of the selected adapter.
+   The result names the revision of the selected adapter.
 6. **Nothing states anything** -- `2025-03-26`, the revision that predates the
    header. Its absence is precisely what implies it.
 
@@ -95,6 +94,12 @@ assert (
 ```
 
 A request pinned to `2026-07-28` must still satisfy that revision's HTTP binding.
+
+Over [stdio](../deployment/transports.md#stdio), use
+`run_stdio(registry, mcp="2025-11-25")` or pass the same `mcp` value to
+`serve_stdio()`. The `adapters` argument sets the available revisions.
+The `mcp` argument selects one of them for the connection. With `mcp=None`,
+the server selects the revision automatically.
 
 ## Refusal
 
