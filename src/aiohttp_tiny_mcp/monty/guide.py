@@ -1,4 +1,7 @@
-DEFAULT_GUIDE = """# Code Mode
+from .stdlib import STANDARD_MODULES
+
+DEFAULT_GUIDE = (
+    """# Code Mode
 
 Pass Python source in `code`. Each new program starts a fresh sandbox. The last
 expression gives the JSON result. Use string keys. The sandbox ignores `print`.
@@ -19,11 +22,35 @@ Use `sandbox.search("sensor")` to find entries. For signatures and descriptions,
 call `sandbox.describe("tools.read")` with a qualified name, resource URI
 or module name. If a tool declares an output schema, `returns` shows all nested
 fields. The `type` lines describe shared and recursive types. Do not run them.
-Missing entries return `None`. Only part of the Python
-standard library is available.
+Missing entries return `None`.
 
 MCP clients can also read the JSON catalogues at `code-mode://tools`,
 `code-mode://resources`, `code-mode://prompts` and `code-mode://modules`.
+
+## Analyze data with the standard library
+
+Available modules include """
+    + ", ".join(f"`{name}`" for name in STANDARD_MODULES)
+    + """.
+
+Some modules provide only part of the Python API. Use
+`sandbox.describe("statistics")` to see supported functions or
+`sandbox.search("median")` to find a function. Call local data processing
+functions without `await`.
+
+For example, count requests by status and calculate the median response time.
+For CSV text from a tool, use `text.splitlines()` as the input.
+
+```python
+import csv
+import statistics
+from collections import Counter
+
+lines = ["status,ms", "ok,12", "error,48", "ok,18"]
+rows = list(csv.DictReader(lines))
+{"counts": dict(Counter(row["status"] for row in rows)),
+ "median_ms": statistics.median([int(row["ms"]) for row in rows])}
+```
 
 ## Combine operations
 
@@ -96,3 +123,4 @@ resumes the program. Waiting for input does not use program time.
 Send each reply once. A duplicate can repeat writes.
 Errors and timeouts do not undo writes. Check the result before you retry.
 """
+)
