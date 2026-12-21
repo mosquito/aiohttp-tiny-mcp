@@ -279,7 +279,13 @@ the extension methods:
 The two listings are JSON. `skills://list` and the JSON content of a skill
 root are conventions of this package; the file addresses come from the Skills
 specification. Automatic skill loading depends on the client.
-The loader does not advertise the optional `resources/directory/read` method.
+
+The loader advertises `directoryRead: true`. Call
+`await client.request_method("resources/directory/read", {"uri": "skill://deploy"})`
+to list the direct children in `resources`. Use a directory URI without a final
+slash. For each child with `mimeType: "inode/directory"`, call the method again
+with that child's URI. The same snapshot and `page_size` apply. To get the next
+page, pass `nextCursor` as `cursor` with the same URI.
 
 Serving a script publishes its contents. It never executes it. Keep server-side
 actions in existing MCP tools and let the client decide how to load instructions.

@@ -54,7 +54,7 @@ async def test_skill_manifest_matches_every_resource_and_snapshot(tmp_path, tran
     (directory / "SKILL.md").write_text("changed after loading")
     async with transport(registry, adapter="2026-07-28") as client:
         caps = (await client.initialize())["capabilities"]
-        assert caps["extensions"] == {SKILLS_EXTENSION: {}}
+        assert caps["extensions"] == {SKILLS_EXTENSION: {"directoryRead": True}}
         assert "resources" in caps
         listed = await client.request_method("skills/list")
         assert listed["ttlMs"] == 0
@@ -95,6 +95,37 @@ async def test_skill_manifest_matches_every_resource_and_snapshot(tmp_path, tran
         for missing in ("skill://deploy/../secret", "skill://deploy/missing.md", "skill://deploy/"):
             with pytest.raises(ClientError, match="resource not found"):
                 await client.read_resource(missing)
+
+
+@pytest.mark.parametrize("transport", [connect, over_http])
+async def test_skill_directory_lists_direct_children_from_the_snapshot(tmp_path, transport):
+    directory = write_skill(tmp_path)
+    (directory / "docs").mkdir()
+    (directory / "docs/a b.md").write_text("first")
+    registry = Registry("skills", "1")
+    registry.extension(Skills.from_directory(tmp_path, page_size=1))
+    (directory / "docs/later.md").write_text("second")
+    async with transport(registry, adapter="2026-07-28") as client:
+        method = "resources/directory/read"
+        root = "skill://deploy"
+        first = await client.request_method(method, {"uri": root})
+        assert [item["name"] for item in first["resources"]] == ["SKILL.md"]
+        second = await client.request_method(method, {"uri": root, "cursor": first["nextCursor"]})
+        assert "nextCursor" not in second
+        assert second["resources"] == [
+            {"uri": root + "/docs", "name": "docs", "mimeType": "inode/directory"}
+        ]
+        files = await client.request_method(method, {"uri": root + "/docs"})
+        assert "nextCursor" not in files
+        assert files["resources"] == [
+            {"uri": root + "/docs/a%20b.md", "name": "a b.md", "mimeType": "text/markdown"}
+        ]
+        with pytest.raises(ClientError, match="invalid skill cursor"):
+            await client.request_method(
+                method, {"uri": root + "/docs", "cursor": first["nextCursor"]}
+            )
+        with pytest.raises(ClientError, match="unknown directory"):
+            await client.request_method(method, {"uri": root + "/SKILL.md"})
 
 
 async def test_nested_skills_are_flat_and_paginated_with_complete_manifests(tmp_path):

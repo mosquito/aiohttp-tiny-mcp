@@ -139,10 +139,8 @@ is `notifications/cancelled`, which stdio handles before adapter dispatch.
 `tests/extensions/test_extensions.py` checks method dispatch over HTTP and stdio,
 dependency cleanup, metadata checks, and registration conflicts.
 `tests/extensions/test_skills.py` checks file bytes against manifests, nested
-skills, pagination, startup validation, and snapshots.
-
-The optional directory-reading feature of Skills is not implemented or
-advertised. Skills use `skills/list`, `skills/get`, and `resources/read`.
+skills, pagination, startup validation, and snapshots. It also checks that
+`resources/directory/read` lists only direct children in the snapshot.
 
 `tests/extensions/test_extension_forms.py` checks, on every revision, that a
 method is callable by its name, that a resource keeps its declared address, and
