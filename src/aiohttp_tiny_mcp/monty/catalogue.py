@@ -168,10 +168,9 @@ class Catalogue:
         if bindings.has_jobs:
             modules["tasks"] = (
                 "Use from tasks import Job and await job.wait(). "
-                "Save job.id and restore with Job(id=job_id)."
+                "Save job.id and restore with Job(id=job_id). "
+                "Use await job.cancel() to request cancellation."
             )
-            if bindings.can_cancel:
-                modules["tasks"] += " Use await job.cancel() to request cancellation."
         for module, functions in bindings.mode.functions.items():
             modules[module] = ", ".join(sorted(functions))
             for name, fn in functions.items():

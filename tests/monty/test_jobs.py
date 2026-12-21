@@ -90,7 +90,7 @@ now = await tools.draft(name="now")
 
 
 @pytest.mark.parametrize("helpers", [True, False])
-async def test_job_catalogue_depends_on_the_client(helpers):
+async def test_job_catalogue_is_independent_of_task_helpers(helpers):
     registry = Registry("test", "1", extensions=[Tasks(tools=helpers), CodeMode()])
     reports(registry, [])
 
@@ -100,11 +100,13 @@ async def test_job_catalogue_depends_on_the_client(helpers):
 
     code = """
 import sandbox, tools
-value = await tools.draft()
-if "tasks" in sandbox.modules():
-    from tasks import Job
-    assert isinstance(value, Job)
-    value = await value.wait()
+from tasks import Job
+job = await tools.draft()
+assert isinstance(job, Job)
+value = await job.wait()
+if "mcp_task_get" in sandbox.tools():
+    direct = await tools.mcp_task_get(task_id=job.id)
+    assert direct == value
 [sandbox.describe("tools." + name) for name in sandbox.tools()], value, sandbox.modules()
 """
     async with serving(registry) as url:
@@ -119,16 +121,13 @@ if "tasks" in sandbox.modules():
                 assert isinstance(listing.contents[0], TextResourceContents)
                 assert entries == json.loads(listing.contents[0].text)
                 tools = {item["name"]: item for item in entries}
-                if native or helpers:
-                    assert "tasks" in modules
-                    assert tools["build"]["returns"] == "Job"
-                    assert tools["build"]["job_result"] == "{name: str}"
-                    assert tools["draft"]["returns"] == "{name: str} | Job"
-                    assert tools["text"]["returns"] == "str | Job"
-                else:
-                    assert "tasks" not in modules and "build" not in tools
-                    assert tools["draft"]["returns"] == "{name: str}"
-                    assert tools["text"]["returns"] == "str"
+                assert "tasks" in modules
+                for name in ("mcp_task_get", "mcp_task_update", "mcp_task_cancel"):
+                    assert (name in tools) is helpers
+                assert tools["build"]["returns"] == "Job"
+                assert tools["build"]["job_result"] == "{name: str}"
+                assert tools["draft"]["returns"] == "{name: str} | Job"
+                assert tools["text"]["returns"] == "str | Job"
 
 
 async def test_guide_jobs(run_code):
@@ -181,17 +180,14 @@ message, cancelled = await asyncio.gather(wait(), first.cancel())
         assert [state["status"] for state in states] == ["cancelled", "working"]
 
 
-@pytest.mark.parametrize(
-    "case", ["filter", "middleware", "owner", "namespace", "altered", "fake", "raw"]
-)
+@pytest.mark.parametrize("case", ["middleware", "owner", "namespace", "altered", "fake", "raw"])
 async def test_unauthorized_cancellation(run_code, case):
     async def guard(ex, handler):
-        if case == "middleware" and ex.call.target == "mcp_task_cancel":
+        if case == "middleware" and ex.call.target == "tasks/cancel":
             return Failure(FailureKind.ACCESS_DENIED, "Not permitted.")
         return await handler(ex)
 
-    mode = CodeMode(tools={"start", "mcp_task_get"} if case == "filter" else None)
-    registry = Registry("test", "1", extensions=[Tasks(), mode], middlewares=[guard])
+    registry = Registry("test", "1", extensions=[Tasks(), CodeMode()], middlewares=[guard])
     ids = []
     queue(registry, ids)
     other = await registry.tasks.open()
@@ -214,7 +210,7 @@ except ToolError as exc:
 message
 """
     message = await run_code(registry, code)
-    assert message in {"Job unavailable.", "Job cancellation unavailable.", "Not permitted."}
+    assert message == ("Not permitted." if case == "middleware" else "Job unavailable.")
     for key in [other.id, *ids]:
         record = await registry.tasks.find(key)
         assert record is not None and record.status == TaskStatus.WORKING
@@ -264,16 +260,33 @@ await second.wait()
     assert (await original.tasks.read(ids[0])).status == TaskStatus.CANCELLED
 
 
-@pytest.mark.parametrize("helpers", [True, False])
-async def test_task_access_requires_a_reader(run_code, helpers):
-    mode = CodeMode(tools={"draft", "build"} if helpers else None)
-    registry = Registry("test", "1", extensions=[Tasks(tools=helpers), mode])
+@pytest.mark.parametrize("version", ["2025-11-25", "2026-07-28"])
+async def test_job_filter_only_needs_the_original_tools(version):
+    mode = CodeMode(tools={"draft", "build", "start"})
+    registry = Registry("test", "1", extensions=[Tasks(), mode])
     reports(registry, [])
+    ids = []
+    queue(registry, ids)
     code = """
 import tools, sandbox
-["build" in sandbox.tools(), "tasks" in sandbox.modules(), await tools.draft()]
+job = await tools.start()
+await job.cancel()
+report = await tools.build()
+draft = await tools.draft()
+[sandbox.tools(), await report.wait(), await draft.wait()]
 """
-    assert await run_code(registry, code) == [False, False, {"name": "item"}]
+    async with (
+        serving(registry) as url,
+        Client(url, pick(version), extensions={TASKS_EXTENSION: {}}) as client,
+    ):
+        await client.initialize()
+        result = await client.call_tool("code_mode", {"code": code})
+        assert json.loads(result.content[0].text) == [
+            ["build", "draft", "start"],
+            {"name": "item"},
+            {"name": "item"},
+        ]
+        assert (await registry.tasks.read(ids[0])).status == TaskStatus.CANCELLED
 
 
 @pytest.mark.parametrize(
@@ -395,7 +408,7 @@ async def test_restore_respects_current_tool_filter(run_code):
     first = Registry("test", "1", extensions=[Tasks(store=store), CodeMode()])
     queue(first, ids)
     task_id = await run_code(first, "import tools\njob = await tools.start()\njob.id")
-    mode = CodeMode(tools={"build", "mcp_task_get", "mcp_task_cancel"})
+    mode = CodeMode(tools={"build"})
     second = Registry("test", "1", extensions=[Tasks(store=store), mode])
     queue(second, ids)
     reports(second, [])

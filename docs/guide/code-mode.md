@@ -176,13 +176,14 @@ On another node, work can continue after cancellation. The server discards
 its late result. Ending the program or reaching its timeout only stops
 the wait.
 
-Enable the Tasks extension on the registry. Clients that declare native
-Tasks can use jobs without helper tools. For the tool form, include
-`mcp_task_get` in the Code Mode tool filter. Include `mcp_task_update` to
-let `job.wait()` pass questions to the client and `mcp_task_cancel` to allow
-cancellation. Without a reader, the catalogue hides task-only tools and
-shows only the immediate result for `TaskMaybe`. The module name `tasks`
-is reserved.
+Install the Tasks extension on the registry. Include the original tool
+in the Code Mode tool filter. A job can read the result, send answers and
+request cancellation even when the client has no task tools.
+Code Mode also provides `mcp_task_get`, `mcp_task_update` and `mcp_task_cancel`
+on all revisions unless you exclude them with the filter or use
+`Tasks(tools=False)`. Middleware sees the job operations as `tasks/get`,
+`tasks/update` and `tasks/cancel` on all revisions.
+The module name `tasks` is reserved.
 
 ## User input
 

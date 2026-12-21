@@ -321,6 +321,7 @@ class Exchange:
         A tool that returns its result or a task reads this before it creates
         a task. A client without the Tasks extension and without the task
         tools cannot read a task, thus the tool must give its result at once.
+        Code Mode can read the local task records on all revisions.
         """
         return self.task_call and self.task_readable
 

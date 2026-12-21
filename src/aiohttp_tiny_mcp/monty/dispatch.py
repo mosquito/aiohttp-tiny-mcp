@@ -32,7 +32,7 @@ from aiohttp_tiny_mcp.server.resource_tools import prompt_modes, resource_modes,
 from aiohttp_tiny_mcp.server.specs import ToolSpec
 from aiohttp_tiny_mcp.server.task_records import TaskNotFound
 from aiohttp_tiny_mcp.server.task_tools import (
-    NO_TASKS,
+    TASKS_EXTENSION,
     TaskCancel,
     TaskCancelled,
     TaskFailed,
@@ -42,7 +42,6 @@ from aiohttp_tiny_mcp.server.task_tools import (
     mcp_task_cancel,
     mcp_task_update,
     owner_of,
-    task_forms,
     task_result,
 )
 
@@ -79,25 +78,23 @@ class Operations(Dispatcher):
     def __init__(self, parent: Exchange, allowed: frozenset[str] | None = None) -> None:
         self.parent = parent
         super().__init__(parent.registry)
-        self.forms = task_forms(self.registry, parent)
-        if not self.forms.native and allowed is not None and "mcp_task_get" not in allowed:
-            self.forms = NO_TASKS
+        jobs = self.registry.task_records is not None
 
         ex = self.parent
         specs = self.registry.tools | extension_tools(self.registry, ex)
+        if jobs:
+            specs.update(self.registry.extensions[TASKS_EXTENSION].tools)
         self.tools: dict[str, ToolSpec] = {
             name: spec
             for name, spec in specs.items()
             if name != "code_mode"
             and (allowed is None or name in allowed)
             and ex.adapter.describe_tool(spec) is not None
-            and (not spec.task or self.forms.available)
+            and (not spec.task or jobs)
             and refusal(spec, ex.principal) is None
         }
         self.job_tools = {
-            name
-            for name, tool in self.tools.items()
-            if self.forms.available and (tool.task or tool.task_optional)
+            name for name, tool in self.tools.items() if jobs and (tool.task or tool.task_optional)
         }
 
     async def serve(self, ex: Exchange) -> Outcome:
@@ -120,9 +117,10 @@ class Operations(Dispatcher):
                     return NeedsInput(record.requests)
                 return Value(result=task_result(record, ex))
             if ex.call.operation is Operation.CALL_TOOL:
-                if ex.call.target not in self.tools:
+                spec = self.tools.get(ex.call.target or "")
+                if spec is None:
                     return Failure(FailureKind.UNKNOWN_TARGET, "Tool unavailable.")
-                return await self.call_tool(ex, local_tasks=self.forms)
+                return await self.run_tool(ex, spec, task_readable=spec.name in self.job_tools)
             if ex.call.operation is Operation.READ_RESOURCE:
                 return await self.read_resource(ex)
             if ex.call.operation is Operation.GET_PROMPT:
@@ -160,17 +158,12 @@ class Operations(Dispatcher):
                 action = "update"
             else:
                 action = "get" if isinstance(job, TaskGet) else "cancel"
-            if self.forms.native:
-                operation = Operation.EXTENSION
-                target = f"tasks/{action}"
-                arguments = {"taskId": job.task_id}
-                if isinstance(job, TaskUpdate):
-                    arguments["inputResponses"] = job.input_responses
-                params = Params.model_validate(arguments)
-            else:
-                operation = Operation.CALL_TOOL
-                target, arguments = f"mcp_task_{action}", job.model_dump()
-                params = CallToolParams(name=target, arguments=arguments)
+            operation = Operation.EXTENSION
+            target = f"tasks/{action}"
+            arguments = {"taskId": job.task_id}
+            if isinstance(job, TaskUpdate):
+                arguments["inputResponses"] = job.input_responses
+            params = Params.model_validate(arguments)
         elif isinstance(request, ReadResourceParams):
             params = request
             operation = Operation.READ_RESOURCE

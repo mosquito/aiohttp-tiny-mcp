@@ -81,8 +81,6 @@ class Bindings:
         self.tool_functions = {key: self.bind(key) for key in self.tools if attribute(key)}
         self.tool_functions["call"] = self.call
         self.has_jobs = bool(self.ops.job_tools)
-        self.can_cancel = self.ops.forms.native or "mcp_task_cancel" in self.tools
-        self.can_update = self.ops.forms.native or "mcp_task_update" in self.tools
 
     def count_call(self) -> None:
         if not self.remaining:
@@ -121,8 +119,6 @@ class Bindings:
         parent = self.ops.parent.call
         if isinstance(pending.state, str):
             task_id = pending.state
-            if not self.can_update:
-                raise RuntimeError("Job input unavailable.")
             replies = {}
             for name in pending.requests:
                 wire = f"{key}:{name}"
@@ -194,8 +190,6 @@ class Bindings:
             try:
                 result = await self.ops.invoke(args)
             except NeedInput as exc:
-                if not self.can_update:
-                    raise RuntimeError("Job input unavailable.") from None
                 raise NeedInput(exc.requests, task_id) from None
             return None if isinstance(result, TaskHandle) else tool_value(result)
 
@@ -206,8 +200,6 @@ class Bindings:
 
     async def cancel(self, task_id: str) -> str:
         async def cancel() -> str:
-            if not self.can_cancel:
-                raise RuntimeError("Job cancellation unavailable.")
             return tool_value(await self.ops.invoke(TaskCancel(task_id=task_id)))
 
         return await self.run(task_id, cancel)

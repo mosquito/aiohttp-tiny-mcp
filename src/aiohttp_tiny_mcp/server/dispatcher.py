@@ -73,7 +73,7 @@ from .resource_tools import (
 )
 from .specs import ToolSpec
 from .subscriptions import listen, subscribe, unsubscribe
-from .task_tools import TaskForms, handle_result, task_forms
+from .task_tools import handle_result, task_forms
 
 
 def prompt_result(value: Any) -> GetPromptResult:
@@ -428,7 +428,7 @@ class Dispatcher:
             result = result.model_copy(update={"ttl_ms": 0, "cache_scope": "private"})
         return Value(result=result)
 
-    async def call_tool(self, ex: Exchange, *, local_tasks: TaskForms | None = None) -> Outcome:
+    async def call_tool(self, ex: Exchange) -> Outcome:
         spec = self.registry.tools.get(ex.call.target or "")
         if spec is None and "tool" in resource_modes(self.registry, ex.request):
             spec = self.registry.resource_tool_specs.get(ex.call.target or "")
@@ -436,17 +436,29 @@ class Dispatcher:
             spec = self.registry.prompt_tool_specs.get(ex.call.target or "")
         if spec is None:
             spec = extension_tools(self.registry, ex).get(ex.call.target or "")
-        forms = local_tasks or task_forms(self.registry, ex)
+        forms = task_forms(self.registry, ex)
         if (
             spec is None
             or ex.adapter.describe_tool(spec) is None
             or (spec.task and not forms.available)
         ):
             return Failure(FailureKind.UNKNOWN_TARGET, f"unknown tool: {ex.call.target}")
+        outcome = await self.run_tool(ex, spec, task_readable=forms.available)
+        if not isinstance(outcome.result, TaskHandle):
+            return outcome
+        if forms.native:
+            created = ExtensionResult.model_validate(
+                {**outcome.result.wire(), "resultType": "task"}
+            )
+            return Value(result=created)
+        return Value(result=handle_result(outcome.result, ex))
+
+    async def run_tool(self, ex: Exchange, spec: ToolSpec, *, task_readable: bool) -> Value:
+        """Run the handler and check its result before the transport converts it."""
         if (refused := refusal(spec, ex.principal)) is not None:
             return Value(result=CallToolResult.failure(refused))
         ex.task_call = spec.task or spec.task_optional
-        ex.task_readable = forms.available
+        ex.task_readable = task_readable
         try:
             try:
                 value = await spec.bound.call(dict(ex.call.arguments), ex)
@@ -476,12 +488,7 @@ class Dispatcher:
                 )
             )
         await ex.drop_tasks(keep=value.task_id)
-        if local_tasks is not None:
-            return Value(result=value)
-        if forms.native:
-            created = ExtensionResult.model_validate({**value.wire(), "resultType": "task"})
-            return Value(result=created)
-        return Value(result=handle_result(value, ex))
+        return Value(result=value)
 
     async def list_resources(self, ex: Exchange, *, params: ListParams | None = None) -> Outcome:
         hidden = hidden_resources(ex)
