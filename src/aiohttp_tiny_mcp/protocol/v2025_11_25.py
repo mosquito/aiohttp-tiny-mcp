@@ -69,7 +69,7 @@ PARAMS_MODELS: Mapping[Operation, type[Params]] = MappingProxyType(
     }
 )
 
-#: initialize echoes any supported legacy revision, regardless of the selected adapter.
+#: Protocol revisions that use initialize.
 LEGACY_VERSIONS = frozenset({"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"})
 
 
@@ -100,11 +100,6 @@ class Adapter2025_11_25(Adapter):  # noqa: N801 -- revision date, greppable agai
     can_push_ask: ClassVar[bool] = True
     #: Sampling requests can be pushed on all handshake revisions.
     can_push_request: ClassVar[bool] = True
-    #: The revisions that `initialize` can name. `AdapterSet` narrows them to its own.
-    served_versions: frozenset[str] = LEGACY_VERSIONS
-
-    def bind(self, versions: tuple[str, ...]) -> None:
-        self.served_versions = LEGACY_VERSIONS & frozenset(versions)
 
     def params_model(self, operation: Operation) -> type[Params]:
         return PARAMS_MODELS.get(operation, Params)
@@ -134,13 +129,8 @@ class Adapter2025_11_25(Adapter):  # noqa: N801 -- revision date, greppable agai
         return {"jsonrpc": "2.0", "id": call.id, "result": result.wire()}
 
     def describe_server(self, registry: RegistryProtocol, call: Call) -> InitializeResult:
-        requested = (
-            call.params.protocol_version if isinstance(call.params, InitializeParams) else None
-        )
-        # Name the requested revision only if this server serves it.
-        version = requested if requested in self.served_versions else self.version
         return InitializeResult(
-            protocol_version=version,
+            protocol_version=self.version,
             capabilities=self.capabilities(registry),
             server_info=registry.info,
             instructions=registry.instructions,

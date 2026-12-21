@@ -251,6 +251,19 @@ async def test_unsupported_version(client):
     assert body["error"]["data"]["requested"] == "1999-01-01"
 
 
+async def test_initialize_reports_the_pinned_revision(client):
+    response = await client.post(
+        "/mcp?mcp=2025-11-25",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26"},
+        },
+    )
+    assert (await response.json())["result"]["protocolVersion"] == "2025-11-25"
+
+
 async def test_query_pin_overrides_header_and_body(client):
     """The deployment URL pin outranks client version claims."""
     resp = await client.post(
