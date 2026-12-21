@@ -42,8 +42,8 @@ receive [sampling requests with tools](../guide/asking.md#sampling-with-tools).
 
 **Tasks.** A tool that returns `TaskHandle[...]` gives a task on every
 revision. A client that declares the Tasks extension on `2026-07-28` reads it
-with `tasks/get`. Each other client reads it with the tool `mcp_task_get`. See
-[Tasks](../guide/tasks.md).
+with `tasks/get`. Other clients use `mcp_task_get`. The Python client selects
+the interface for you with [`client.task(reply)`](../guide/tasks.md#use-one-client-on-all-revisions).
 
 ## What is genuinely lost
 

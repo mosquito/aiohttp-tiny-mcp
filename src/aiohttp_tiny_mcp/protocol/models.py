@@ -377,6 +377,9 @@ class CallToolResult(ResultModel):
                 return cls(content=[TextContent(text=text)], structured_content=json.loads(text))
 
 
+TASK_ID_KEY = "dev.aiohttp-tiny-mcp/taskId"
+
+
 class TaskStatus(StringEnum):
     """The state of a task."""
 
@@ -407,6 +410,14 @@ class TaskHandle(Model, Generic[ResultT]):
     last_updated_at: str
     ttl_ms: int | None = None
     poll_interval_ms: int | None = None
+
+
+class TaskState(TaskHandle[Any]):
+    """The current state of a task and the data for that state."""
+
+    input_requests: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    result: CallToolResult | None = None
+    error: dict[str, Any] | None = None
 
 
 #: The return annotation of a tool that gives its result at once or as a task.

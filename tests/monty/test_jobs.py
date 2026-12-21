@@ -6,6 +6,7 @@ import pytest
 from pydantic import BaseModel
 
 from aiohttp_tiny_mcp import (
+    AdapterSet,
     CallToolResult,
     Client,
     Exchange,
@@ -514,10 +515,11 @@ except ToolError as exc:
     assert "No data" in message and value == "done"
 
 
-@pytest.mark.parametrize("adapter", ["2025-11-25", "2026-07-28"])
+@pytest.mark.parametrize("adapter", AdapterSet.default().by_version)
 @pytest.mark.parametrize("restore", [False, True])
 async def test_question_from_inside_a_job(adapter, restore):
-    registry = Registry("test", "1", extensions=[Tasks(), CodeMode(max_calls=2)])
+    mode = CodeMode(tools={"confirm"}, max_calls=2)
+    registry = Registry("test", "1", extensions=[Tasks(), mode])
     starts = []
 
     @registry.tool
@@ -531,12 +533,15 @@ async def test_question_from_inside_a_job(adapter, restore):
 
     code = "import tools\njob = await tools.confirm()\nawait job.wait()"
     async with connect(
-        registry, adapter=adapter, answers={"Your name": {"name": "Maya"}}
+        registry,
+        adapter=adapter,
+        answers={"Your name": {"name": "Maya"}},
+        extensions={TASKS_EXTENSION: {}},
     ) as client:
         if restore:
-            created = await client.call_tool("confirm", {})
-            task_id = created.structured_content["taskId"]
-            code = f"from tasks import Job\nawait Job(id={task_id!r}).wait()"
+            task = client.task(await client.call_tool("confirm", {}))
+            assert task is not None
+            code = f"from tasks import Job\nawait Job(id={task.id!r}).wait()"
         result = await client.call_tool("code_mode", {"code": code})
         assert isinstance(result, CallToolResult) and not result.is_error
         assert json.loads(result.content[0].text) == "Maya"

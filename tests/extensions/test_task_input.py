@@ -4,7 +4,10 @@ import pytest
 from pydantic import BaseModel
 
 from aiohttp_tiny_mcp import (
+    AdapterSet,
+    CallToolResult,
     Client,
+    ClientError,
     Exchange,
     MemorySessionStore,
     Registry,
@@ -72,6 +75,39 @@ async def test_task_input_via_tools():
         assert not reply.is_error
         done = await client.call_tool("mcp_task_get", {**params, "wait": 3})
         assert done.content[0].text == "no"
+
+
+@pytest.mark.parametrize("version", AdapterSet.default().by_version)
+@pytest.mark.parametrize("extensions", [{}, {TASKS_EXTENSION: {}}])
+async def test_client_task_input(version, extensions):
+    registry = service()
+    async with connect(registry, adapter=version, extensions=extensions) as client:
+        task = client.task(await client.call_tool("review", {}))
+        assert task is not None
+        await registry.tasks.wait(task.id, seconds=3)
+        question = await task.get()
+        assert question.status == "input_required"
+        (key,) = question.input_requests
+        with pytest.raises(ClientError):
+            await task.update({key: {"action": "unknown"}})
+        await task.update({key: elicit_accept({})})
+        await registry.tasks.wait(task.id, seconds=3)
+        done = await task.get()
+        assert done.status == "completed"
+        assert done.result.content[0].text == "yes"
+
+        second = client.task(await client.call_tool("review", {}))
+        assert second is not None
+        await second.cancel()
+        assert (await second.get()).status == "cancelled"
+        immediate = CallToolResult.model_validate(
+            {
+                "content": [],
+                "structuredContent": {"taskId": task.id, "resultType": "task"},
+                "_meta": {"task_id": task.id},
+            }
+        )
+        assert client.task(immediate) is None
 
 
 async def test_partial_answers_and_access():

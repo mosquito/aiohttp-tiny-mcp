@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import re
 import sys
 from typing import Any
 
@@ -29,7 +28,6 @@ OLDER = [version for version in OVER_HTTP if version != MODERN]
 # The revisions that carry structured content.
 STRUCTURED = {"2026-07-28", "2025-11-25", "2025-06-18"}
 DECLARED = {TASKS_EXTENSION: {}}
-STARTED = re.compile(r"Task (\S+) started")
 
 
 class Args(BaseModel):
@@ -89,9 +87,8 @@ def basic(user: str, password: str) -> dict[str, str]:
 
 
 def task_id_of(result: CallToolResult) -> str:
-    found = STARTED.search(result.content[0].text)
-    assert found is not None, result.content[0].text
-    return found[1]
+    assert result.meta is not None
+    return result.meta.wire()["dev.aiohttp-tiny-mcp/taskId"]
 
 
 async def names(client: Client) -> set[str]:

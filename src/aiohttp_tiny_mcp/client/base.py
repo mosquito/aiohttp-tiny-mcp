@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from aiohttp_tiny_mcp.protocol.adapter import Adapter
@@ -15,6 +16,7 @@ from aiohttp_tiny_mcp.protocol.core import (
     uses_sampling_tools,
 )
 from aiohttp_tiny_mcp.protocol.models import (
+    TASK_ID_KEY,
     CallToolParams,
     CallToolResult,
     CompleteArgument,
@@ -40,6 +42,8 @@ from aiohttp_tiny_mcp.protocol.models import (
     ResourceTemplateDef,
     SetLevelParams,
     SubscribeParams,
+    TaskState,
+    TextContent,
     ToolDef,
 )
 from aiohttp_tiny_mcp.protocol.selection import AdapterSet
@@ -73,6 +77,54 @@ class TransportError(ClientError):
 
     Over HTTP, `data["status"]` holds the status of a reply that is not JSON.
     """
+
+
+@dataclass(frozen=True, slots=True)
+class ClientTask:
+    """Use the task interface that the server selected for this call."""
+
+    id: str
+    _client: BaseClient
+    _native: bool
+
+    async def _tool(self, name: str, **arguments: Any) -> CallToolResult:
+        result = await self._client.call_tool(name, {"task_id": self.id, **arguments})
+        if not isinstance(result, CallToolResult):
+            raise TransportError(-32000, f"Unexpected reply from {name}")
+        if result.is_error:
+            message = " ".join(
+                block.text for block in result.content if isinstance(block, TextContent)
+            )
+            raise ClientError(-32000, message or f"{name} failed")
+        return result
+
+    async def get(self) -> TaskState:
+        """Read the state once, including any questions or final result."""
+        if self._native:
+            state = await self._client.request_method("tasks/get", {"taskId": self.id})
+            return TaskState.model_validate(state)
+        result = await self._tool("mcp_task_get", state=True)
+        if result.structured_content is not None:
+            return TaskState.model_validate(result.structured_content)
+        if len(result.content) == 1 and isinstance(result.content[0], TextContent):
+            return TaskState.model_validate_json(result.content[0].text)
+        raise TransportError(-32000, "Missing task state")
+
+    async def update(self, answers: Mapping[str, Mapping[str, Any]]) -> None:
+        """Send answers with the keys from TaskState.input_requests."""
+        if self._native:
+            await self._client.request_method(
+                "tasks/update", {"taskId": self.id, "inputResponses": answers}
+            )
+        else:
+            await self._tool("mcp_task_update", input_responses=answers)
+
+    async def cancel(self) -> None:
+        """Request cancellation of this task."""
+        if self._native:
+            await self._client.request_method("tasks/cancel", {"taskId": self.id})
+        else:
+            await self._tool("mcp_task_cancel")
 
 
 def is_error(error: Any) -> bool:
@@ -359,6 +411,18 @@ class BaseClient(ABC):
             # A task or a request for input is returned as it arrived.
             return result
         return CallToolResult.model_validate(result)
+
+    def task(self, result: CallToolResult | dict[str, Any]) -> ClientTask | None:
+        """Get the task from a tool reply. An immediate result has no task."""
+        if isinstance(result, CallToolResult):
+            if result.is_error or result.meta is None:
+                return None
+            task_id = (result.meta.model_extra or {}).get(TASK_ID_KEY)
+            if isinstance(task_id, str):
+                return ClientTask(task_id, self, False)
+        elif result.get("resultType") == "task" and isinstance(result.get("taskId"), str):
+            return ClientTask(result["taskId"], self, True)
+        return None
 
     async def request_with_input(
         self,

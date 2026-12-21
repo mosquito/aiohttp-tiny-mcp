@@ -13,7 +13,9 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, Field
 
 from aiohttp_tiny_mcp.protocol.models import (
+    TASK_ID_KEY,
     CallToolResult,
+    Meta,
     TaskHandle,
     TaskStatus,
     TextContent,
@@ -120,6 +122,7 @@ class TaskGet(BaseModel):
         ge=0,
         description="Seconds to wait for the result. 0 returns the current state at once.",
     )
+    state: bool = Field(default=False, description="Return the full task state.")
 
 
 class TaskCancel(BaseModel):
@@ -144,7 +147,7 @@ async def mcp_task_get(args: TaskGet, ex: Exchange) -> CallToolResult:
     Set wait to wait for a result or a question. Other states give a tool error.
     """
     record = await ex.registry.tasks.wait(args.task_id, owner_of(ex), args.wait)
-    if record.status is TaskStatus.INPUT_REQUIRED:
+    if args.state or record.status is TaskStatus.INPUT_REQUIRED:
         return CallToolResult.of(record.state())
     return task_result(record, ex)
 
@@ -176,4 +179,8 @@ def handle_result(handle: TaskHandle[Any], ex: Exchange) -> CallToolResult:
         f"Task {handle.task_id} started. To get the result, call mcp_task_get with "
         f'task_id="{handle.task_id}" and wait={suggested_wait(ex)}.'
     )
-    return CallToolResult(content=[TextContent(text=text)], structured_content=handle.wire())
+    return CallToolResult(
+        content=[TextContent(text=text)],
+        structured_content=handle.wire(),
+        meta=Meta.model_validate({TASK_ID_KEY: handle.task_id}),
+    )

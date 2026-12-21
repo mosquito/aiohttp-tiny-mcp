@@ -360,6 +360,10 @@ async with Client(url, AdapterSet.default().by_version["2025-06-18"]) as client:
 `listen` is covered in [Notifications](notifications.md#changes-to-what-the-server-offers),
 `call_tool`'s question handling in [Asking the user](asking.md).
 
+For a tool that can start a [task](tasks.md#use-one-client-on-all-revisions),
+pass the reply to `client.task(reply)`. The result is a `ClientTask` or
+`None` if the tool gave an immediate answer.
+
 ## Errors
 
 A protocol-level failure raises `ClientError`, carrying the JSON-RPC code and
