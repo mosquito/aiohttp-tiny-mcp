@@ -53,7 +53,7 @@ c = await tools.rows(group="a")
 [await c.next(), c.next_cursor, await c.fetch_all(), c.next_cursor,
  await c.next(), await c.next(), await c.fetch_all()]
 """
-EXPECTED = [[{"name": "a"}], "a+/=", [[], [{"name": "end"}]], None, None, None, []]
+EXPECTED = [[{"name": "a"}], "a+/=", [{"name": "end"}], None, None, None, []]
 
 
 @pytest.mark.parametrize("push", [True, False])
@@ -88,6 +88,7 @@ async def test_cursor_catalogue_and_continuation():
         catalogue = await client.read_resource("code-mode://tools")
         entry = next(t for t in json.loads(catalogue.contents[0].text) if t["name"] == "find-rows")
         assert entry["returns"] == "Cursor[{name: str}]"
+        assert "fetch_all() -> list[T]" in entry["cursor"]
         assert "tools.call('find-rows'" in entry["signature"]
         guide = await client.read_resource("code-mode://guide")
         for member in ("next()", "fetch_all()", "next_cursor"):
@@ -113,7 +114,7 @@ await c.fetch_all()
         assert calls == [("a", None)]
     async with connect(server(calls, max_calls=2)) as client:
         result = await client.call_tool("code_mode", {"code": code})
-        assert result.structured_content == [[], [{"name": "end"}]]
+        assert result.structured_content == [{"name": "end"}]
         assert calls == [("a", None), ("a", "a+/="), ("a", "last")]
 
 
@@ -129,10 +130,23 @@ await asyncio.gather(a.next(), b.fetch_all())
         result = await client.call_tool("code_mode", {"code": code})
         assert result.structured_content == [
             [{"name": "a"}],
-            [[{"name": "b"}], [], [{"name": "end"}]],
+            [{"name": "b"}, {"name": "end"}],
         ]
     assert [token for group, token in calls if group == "a"] == [None]
     assert [token for group, token in calls if group == "b"] == [None, "a+/=", "last"]
+
+
+async def test_fetch_all_preserves_list_items(run_code):
+    registry = Registry("demo", "1", extensions=[CodeMode()])
+
+    @registry.tool
+    async def batches(args: Query) -> Page[list[int]]:
+        if args.cursor is None:
+            return Page(items=[[1, 2], []], next_cursor="last")
+        return Page(items=[[3]])
+
+    code = 'import tools\nc = await tools.batches(group="a")\nawait c.fetch_all()'
+    assert await run_code(registry, code) == [[1, 2], [], [3]]
 
 
 async def test_page_errors_and_jobs():

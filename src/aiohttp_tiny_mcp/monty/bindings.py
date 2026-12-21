@@ -77,10 +77,10 @@ class {cursor}:
         return items
 
     async def fetch_all(self):
-        pages = []
+        items = []
         while (page := await self.next()) is not None:
-            pages.append(page)
-        return pages
+            items.extend(page)
+        return items
 """
 
 
