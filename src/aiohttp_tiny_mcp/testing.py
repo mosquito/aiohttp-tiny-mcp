@@ -19,7 +19,7 @@ from .protocol.models import Implementation
 from .protocol.selection import AdapterSet
 from .server.http import Endpoint
 from .server.registry import Registry
-from .server.stdio import serve_stdio
+from .server.stdio import Payload, serve_stdio
 
 
 class Pipe:
@@ -105,7 +105,7 @@ async def connect(
     chosen = pick(adapter)
     to_server, to_client = Pipe(limit=limit), Pipe(limit=limit)
 
-    def send(payload: Mapping[str, Any]) -> None:
+    def send(payload: Payload) -> None:
         to_client.write((json.dumps(payload, ensure_ascii=False) + "\n").encode())
 
     served = asyncio.ensure_future(serve_stdio(registry, to_server.reader, send))

@@ -26,7 +26,8 @@ extensions. Executable documentation examples run in the same test suite.
 
 Cross-adapter, the same registry called through every revision produces
 semantically equivalent results, and batch input is accepted by exactly the
-adapters that allow it.
+adapters that allow it. On `2025-03-26`, stdio and Streamable HTTP return
+one array per batch. A batch of notifications has no response.
 
 ## Our client against our server
 
@@ -115,11 +116,6 @@ uv run sphinx-build -W --keep-going -b html docs docs/_build
 
 **Roots.** The `file://` model does not provide access to a remote client's
 filesystem. See [why roots are omitted](parity.md#deliberate-omissions).
-
-**Batch response envelopes over stdio.** `2025-03-26` batch input is decoded,
-but stdio emits individual response lines rather than one response array.
-Use individual requests over stdio. Streamable HTTP supports batch envelopes
-for that revision.
 
 **A built-in MCP Apps implementation.** The generic extension API and the
 Skills loader are available; see [Extensions and skills](../guide/extensions.md).

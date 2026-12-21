@@ -21,7 +21,7 @@ from aiohttp_tiny_mcp.testing import connect
 pytestmark = [pytest.mark.asyncio, pytest.mark.timeout(10)]
 
 
-def feed(*messages: dict[str, Any]) -> asyncio.StreamReader:
+def feed(*messages: dict[str, Any] | list) -> asyncio.StreamReader:
     reader = asyncio.StreamReader()
     for msg in messages:
         reader.feed_data((json.dumps(msg) + "\n").encode())
@@ -183,6 +183,70 @@ class CountingAdapterSet(AdapterSet):
     def select(self, pre: Any) -> Any:
         self.seen.append(pre)
         return super().select(pre)
+
+
+async def test_batch_line_has_one_response_array(registry):
+    ping = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+    ready = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    reader = feed(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26"},
+        },
+        [ready],
+        [ping, ready, {**ping, "id": 3, "method": "unknown"}],
+        [ping],
+    )
+    outputs = []
+    await serve_stdio(registry, reader, outputs.append)
+    init, replies, single = outputs
+    assert init["id"] == 1
+    assert [reply["id"] for reply in replies] == [2, 3]
+    assert replies[0]["result"] == {}
+    assert replies[1]["error"]["code"] == -32601
+    assert single == [replies[0]]
+
+
+async def test_cancelling_a_batch_item_keeps_sibling_replies():
+    registry = Registry("test", "1")
+    started = asyncio.Event()
+
+    @registry.tool
+    async def slow(args: Nothing):
+        started.set()
+        await asyncio.Event().wait()
+
+    reader = asyncio.StreamReader()
+    output = asyncio.Queue()
+    server = asyncio.create_task(serve_stdio(registry, reader, output.put_nowait))
+
+    def send(message):
+        reader.feed_data((json.dumps(message) + "\n").encode())
+
+    try:
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-03-26"},
+            }
+        )
+        assert (await output.get())["id"] == 1
+        send(
+            [
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "slow"}},
+                {"jsonrpc": "2.0", "id": 3, "method": "ping"},
+            ]
+        )
+        await started.wait()
+        send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 2}})
+        assert [reply["id"] for reply in await output.get()] == [3]
+    finally:
+        reader.feed_eof()
+        await server
 
 
 async def test_adapter_is_selected_once_per_session(registry):

@@ -332,9 +332,9 @@ client for its whole life, so its capabilities and log level need no session to
 be remembered in.
 
 What stdio does not have is a second channel. A revision that reads
-notifications on a separate stream cannot do so here. Use individual requests:
-the stdio server decodes `2025-03-26` batch input but emits separate response
-lines, not a batch response array.
+notifications on a separate stream cannot do so here. On `2025-03-26`, send
+one batch array per line. The server runs up to four items at a time and
+returns one array in input order. Notifications produce no reply.
 
 Cancellation differs too: HTTP closes the response stream, stdio sends
 `notifications/cancelled`.
@@ -407,6 +407,6 @@ it out otherwise.
 | Locally-installed servers | sometimes | usually |
 | `subscriptions/listen` | yes | yes |
 | `GET` notification stream | yes | no second channel |
-| Batching on `2025-03-26` | yes | no |
+| Batching on `2025-03-26` | yes | yes |
 | HTTP+SSE for `2024-11-05` | `SseEndpoint`, opt-in | not applicable |
 | Several calls at once | yes | only where one can be asked something |

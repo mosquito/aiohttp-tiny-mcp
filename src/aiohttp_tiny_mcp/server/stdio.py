@@ -9,13 +9,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import replace
 from typing import Any, Literal
 
 from aiohttp_tiny_mcp.protocol.adapter import Adapter
 from aiohttp_tiny_mcp.protocol.core import (
+    Call,
     DecodeFailure,
     Failure,
     FailureKind,
@@ -26,6 +27,7 @@ from aiohttp_tiny_mcp.protocol.core import (
 from aiohttp_tiny_mcp.protocol.models import serialized
 from aiohttp_tiny_mcp.protocol.selection import AdapterSet
 
+from .batch import run_batch
 from .dispatcher import Dispatcher
 from .exchange import Exchange, is_reply, relay_reply
 from .registry import Registry
@@ -34,7 +36,9 @@ from .tasks import stop
 
 log = logging.getLogger("aiohttp_tiny_mcp")
 
-Writer = Callable[[Mapping[str, Any]], Any]
+Reply = Mapping[str, Any]
+Payload = Reply | list[Reply]
+Writer = Callable[[Payload], Any]
 
 
 class StdioRequest:
@@ -87,11 +91,13 @@ async def serve_stdio(
         app_state, tools=tools, resources=resources, prompts=prompts, extensions=extensions
     )
     adapter: Adapter | None = None
-    active: dict[str | int, tuple[Exchange, asyncio.Task[None]]] = {}
+    active: dict[str | int, tuple[Exchange, asyncio.Task[Reply | None]]] = {}
+    batches: set[asyncio.Task[None]] = set()
+    closing = False
     declared: dict[str, Any] = {}
     level: list[str | None] = [None]
 
-    def send(version: str, payload: Mapping[str, Any]) -> None:
+    def send(version: str, payload: Payload) -> None:
         if log.isEnabledFor(logging.DEBUG):
             log.debug("-> [%s] %s", version, serialized(payload).decode())
         write(payload)
@@ -107,20 +113,51 @@ async def serve_stdio(
 
         ex.send = emit
 
-    async def execute(ex: Exchange) -> None:
+    async def batch(selected: Adapter, calls: Sequence[Call | DecodeFailure]) -> None:
+        async def dispatch(item: Call | DecodeFailure) -> Reply | None:
+            if isinstance(item, DecodeFailure):
+                return selected.encode_failure(item.id, item.failure) if item.must_respond else None
+            ex = Exchange(registry, request, selected, item)
+            ex.keep_log_level = keep_log_level
+            if item.id is None:
+                return await execute(ex, collect=True)
+            if item.id in active:
+                failure = Failure(FailureKind.MALFORMED, "request id is already in flight")
+                return selected.encode_failure(item.id, failure)
+            task = asyncio.create_task(execute(ex, collect=True))
+            active[item.id] = (ex, task)
+            try:
+                return await task
+            except asyncio.CancelledError:
+                if closing or not ex.cancelled.is_set():
+                    raise
+                return None
+            finally:
+                active.pop(item.id, None)
+
+        results = await run_batch(calls, dispatch, 4)
+        replies = [reply for reply in results if reply is not None]
+        if replies:
+            send(selected.version, replies)
+
+    async def execute(ex: Exchange, *, collect: bool = False) -> Reply | None:
         attach(ex)
         try:
             outcome = await dispatcher.run(ex)
-            if not ex.call.is_notification:
-                await ex.emit(ex.adapter.encode(ex.call, registry, outcome))
+            if not ex.call.is_notification and not ex.cancelled.is_set():
+                reply = ex.adapter.encode(ex.call, registry, outcome)
+                if collect:
+                    return reply
+                await ex.emit(reply)
         except asyncio.CancelledError:
             ex.cancel()
             raise
         except Exception:
             log.exception("stdio request failed")
         finally:
-            if ex.call.id is not None:
+            if not collect and ex.call.id is not None:
                 active.pop(ex.call.id, None)
+        return None
 
     try:
         while True:
@@ -164,18 +201,33 @@ async def serve_stdio(
                 fallback = adapters.fallback()
                 send(fallback.version, fallback.encode_failure(None, e.failure))
                 continue
+            if selected.has_handshake:
+                for item in calls:
+                    if isinstance(item, DecodeFailure):
+                        continue
+                    adapter = selected
+                    declared.update(item.client.capabilities)
+                    item.client = replace(item.client, capabilities=dict(declared))
+                    if item.log_level is None:
+                        item.log_level = level[0]
+            if pre.is_batch:
+                if (selected.can_push_request and "sampling" in declared) or any(
+                    isinstance(item, Call) and item.operation is Operation.CALL_TOOL
+                    for item in calls
+                ):
+                    # The reader must accept cancellations and sampling replies.
+                    pending = asyncio.create_task(batch(selected, calls))
+                    batches.add(pending)
+                    pending.add_done_callback(batches.discard)
+                    await asyncio.sleep(0)
+                else:
+                    await batch(selected, calls)
+                continue
             for item in calls:
                 if isinstance(item, DecodeFailure):
                     if item.must_respond:
                         send(selected.version, selected.encode_failure(item.id, item.failure))
                     continue
-                if selected.has_handshake:
-                    declared.update(item.client.capabilities)
-                    item.client = replace(item.client, capabilities=dict(declared))
-                    if item.log_level is None:
-                        item.log_level = level[0]
-                if selected.has_handshake:
-                    adapter = selected
                 ex = Exchange(registry, request, selected, item)
                 ex.keep_log_level = keep_log_level
                 # Run it inline only where nothing can come back from the client. A
@@ -202,12 +254,13 @@ async def serve_stdio(
                     active[item.id] = (ex, asyncio.create_task(execute(ex)))
                     await asyncio.sleep(0)
     finally:
+        closing = True
         tasks = []
         for exchange, task in list(active.values()):
             exchange.cancel()
             tasks.append(task)
         with suppress(Exception):
-            await stop(*tasks)
+            await stop(*tasks, *batches)
         with suppress(Exception):
             await registry.aclose()
 
@@ -227,7 +280,7 @@ async def stdin_reader() -> asyncio.StreamReader:
     return reader
 
 
-def write_stdout(payload: Mapping[str, Any]) -> None:
+def write_stdout(payload: Payload) -> None:
     sys.stdout.buffer.write(serialized(payload) + b"\n")
     sys.stdout.buffer.flush()
 
