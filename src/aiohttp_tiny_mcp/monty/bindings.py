@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
 CURSOR_FIELDS = frozenset({"name", "arguments", "next_cursor", "done"})
 URL_FIELDS = frozenset(uri.URL.__dataclass_fields__)
+QUERY_FIELDS = frozenset(uri.Query.__dataclass_fields__)
 
 
 def tool_value(result: BaseModel) -> Any:
@@ -292,7 +293,10 @@ class Bindings:
         return monty.NOT_HANDLED
 
     def output(self, value: Any) -> Any:
-        """Replace each cursor, job and URL in the program output with its text."""
+        """Replace each cursor, job and URL in the program output with its text.
+
+        The query of a URL becomes its list of pairs.
+        """
         if isinstance(value, dict):
             return {key: self.output(item) for key, item in value.items()}
         if isinstance(value, (list, tuple)):
@@ -304,11 +308,20 @@ class Bindings:
             return f"Job(id={fields['id']!r})"
         if value.name == "URL" and fields.keys() == URL_FIELDS:
             try:
-                parts: dict[str, Any] = dict(fields)
-                parts["query"] = tuple((name, item) for name, item in fields["query"])
-                return str(uri.URL(**parts))
-            except (TypeError, ValueError, AttributeError):
+                return uri.compose(
+                    fields["scheme"],
+                    fields["raw_user"],
+                    fields["raw_password"],
+                    fields["host"],
+                    fields["port"],
+                    fields["raw_path"],
+                    fields["raw_query_string"],
+                    fields["raw_fragment"],
+                )
+            except (TypeError, AttributeError):
                 return value
+        if value.name == "Query" and fields.keys() == QUERY_FIELDS:
+            return self.output(fields["pairs"])
         if (
             value.name != "Cursor"
             or fields.keys() != CURSOR_FIELDS

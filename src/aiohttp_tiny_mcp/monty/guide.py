@@ -53,9 +53,11 @@ rows = list(csv.DictReader(lines))
  "median_ms": statistics.median([int(row["ms"]) for row in rows])}
 ```
 
-For URLs, use `from uri import URL`. `URL.parse(text)` gives `scheme`, `host`,
-`port`, `path`, `query`, `fragment`, `user` and `password`. `str(url)` writes
-the address. A URL in the result appears as that text.
+For URLs, use `from uri import URL`. Its interface is close to `yarl.URL`.
+`URL(text)` gives `scheme`, `user`, `password`, `host`, `port`, `path`,
+`query` and `fragment`. `url / name`, `url % params` and the `with_` methods
+give a new URL. `str(url)` writes the address. A URL in the result appears as
+that text.
 
 ## Combine operations
 

@@ -1,54 +1,54 @@
-"""Run each test function of this directory in the Code Mode sandbox, not on the host."""
+"""The `monty` fixture runs a program in the Code Mode sandbox and returns its result."""
 
 import ast
-import asyncio
+import inspect
+import json
+import textwrap
 
 import pytest
+import pytest_asyncio
 
 from aiohttp_tiny_mcp import Registry
 from aiohttp_tiny_mcp.testing import connect
 
 
-class SandboxFailure(Exception):
-    pass
+def body(function):
+    """Return the source of the body of `function`, without indentation."""
+    source = textwrap.dedent(inspect.getsource(function))
+    node = ast.parse(source).body[0]
+    lines = source.splitlines()[node.body[0].lineno - 1 : node.end_lineno]
+    return textwrap.dedent("\n".join(lines))
 
 
-class SandboxTest(pytest.Item):
-    def __init__(self, *, line, **kwargs):
-        super().__init__(**kwargs)
-        self.line = line
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def monty_env():
+    """Start one Code Mode server and one client for the tests of a module.
 
-    def runtest(self):
-        asyncio.run(self.run())
+    A test that uses it must run in the event loop of the module. Mark the
+    module with `pytest.mark.asyncio(loop_scope="module")`.
+    """
+    pytest.importorskip("pydantic_monty")
+    from aiohttp_tiny_mcp.monty import CodeMode
 
-    async def run(self):
-        from aiohttp_tiny_mcp.monty import CodeMode
+    async with connect(Registry("test", "1", extensions=[CodeMode()])) as client:
+        yield client
 
-        code = f"{self.path.read_text(encoding='utf-8')}\n{self.name}()\nTrue"
-        async with connect(Registry("test", "1", extensions=[CodeMode()])) as client:
-            result = await client.call_tool("code_mode", {"code": code})
+
+@pytest.fixture
+def monty(monty_env):
+    """Run a program in the sandbox. Return its result as a decoded JSON value.
+
+    The program is source text, or a function whose body is the program. The
+    body runs alone: it cannot use a name from the test module. A program that
+    fails raises AssertionError with the error text.
+    """
+
+    async def run(program):
+        code = program if isinstance(program, str) else body(program)
+        result = await monty_env.call_tool("code_mode", {"code": code})
+        text = result.content[0].text
         if result.is_error:
-            raise SandboxFailure(result.content[0].text)
+            raise AssertionError(text)
+        return json.loads(text)
 
-    def repr_failure(self, excinfo, style=None):
-        if isinstance(excinfo.value, SandboxFailure):
-            return str(excinfo.value)
-        return super().repr_failure(excinfo, style)
-
-    def reportinfo(self):
-        return self.path, self.line, self.name
-
-
-class SandboxModule(pytest.Module):
-    def collect(self):
-        pytest.importorskip("pydantic_monty")
-        # The host cannot import the file: it imports sandbox modules by their file names.
-        for node in ast.parse(self.path.read_text(encoding="utf-8")).body:
-            if isinstance(node, ast.FunctionDef) and node.name.startswith("test_"):
-                yield SandboxTest.from_parent(self, name=node.name, line=node.lineno - 1)
-
-
-def pytest_pycollect_makemodule(module_path, parent):
-    if module_path.name.startswith("test_"):
-        return SandboxModule.from_parent(parent, path=module_path)
-    return None
+    return run

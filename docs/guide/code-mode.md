@@ -128,21 +128,30 @@ rows = await asyncio.gather(*[tools.read(sensor=site) for site in sites])
 {"median_celsius": statistics.median([row["celsius"] for row in rows])}
 ```
 
-**Use `uri` for URLs.** `URL.parse(text)` splits an absolute URL into
-`scheme`, `host`, `port`, `path`, `query`, `fragment`, `user` and `password`.
-The parts are decoded, and `query` keeps repeated names in order.
-`str(url)` writes the address with percent-encoding. A `URL` is immutable:
-`url / name`, `url.with_query(params)` and `url.replace(**fields)` return
-a new one. A `URL` in the final result appears as its address.
+**Use `uri` for URLs.** MCP gives each resource an address that is a URI, so
+a program must read and build addresses to use resources. Code Mode has the
+`uri` module for this work. The interface of `URL` is close to `yarl.URL`.
+`URL(text)` splits an absolute URL into `scheme`, `user`, `password`, `host`,
+`port`, `path`, `query` and `fragment`, and `URL.build(scheme=..., host=...)`
+makes one from parts. These fields are decoded. `raw_path`,
+`raw_query_string` and the other `raw_` fields are percent-encoded.
+`url.query[name]` gives the first value of a name and
+`url.query.getall(name)` gives all its values. `str(url)` writes the address.
+A `URL` is immutable: `url / name`, `url % params` and the methods
+`with_scheme`, `with_user`, `with_password`, `with_host`, `with_port`,
+`with_path`, `with_query`, `update_query`, `extend_query`,
+`without_query_params`, `with_fragment`, `with_name`, `with_suffix` and
+`joinpath` return a new one. A `URL` in the final result appears as its
+address.
 
 ```{code-block} python
 from uri import URL
 
-url = URL.parse("https://user:p%40ss@api.example.com/v1?tag=a&tag=b")
+url = URL("https://user:p%40ss@api.example.com/v1?tag=a&tag=b")
 {
     "password": url.password,
-    "tags": url.params()["tag"],
-    "next": (url / "items").with_query({"page": 2}),
+    "tags": url.query.getall("tag"),
+    "next": (url / "items") % {"page": 2},
 }
 ```
 
@@ -154,8 +163,12 @@ url = URL.parse("https://user:p%40ss@api.example.com/v1?tag=a&tag=b")
 }
 ```
 
-`uri` does not convert international host names and does not add default
-ports. Text that is not an absolute URL raises `ValueError`.
+`uri` differs from yarl in some places. `port` is `None` unless the URL has a
+port, an empty path stays empty, and a name without a value has the value
+`None`. A space in a query is `%20`. `uri` does not convert international
+host names. A property that yarl calculates on access is a field or a method
+here, and `url.parent` and `len(url.query)` do not exist. Text that is not an
+absolute URL raises `ValueError`.
 
 ## Call tools, resources and prompts
 

@@ -32,13 +32,21 @@ async def test_catalogue(run_code):
 async def test_url_in_output(run_code):
     code = """
 from uri import URL
-base = URL.parse("https://user:p:a@ss@example.com/v1?tag=a&tag=b")
-{"url": (base / "items").with_query({"n": 2}), "nested": [(base, 1)], "password": base.password}
+base = URL("https://user:p:a@ss@example.com/v1?tag=a&tag=b")
+{
+    "url": (base / "items") % {"n": 2},
+    "nested": [(base, 1)],
+    "password": base.password,
+    "query": base.query,
+    "not UTF-8": URL("http://host/%ff?x=%ff#%ff"),
+}
 """
     assert await run_code(Registry("test", "1", extensions=[CodeMode()]), code) == {
         "url": "https://user:p%3Aa%40ss@example.com/v1/items?n=2",
         "nested": [["https://user:p%3Aa%40ss@example.com/v1?tag=a&tag=b", 1]],
         "password": "p:a@ss",
+        "query": [["tag", "a"], ["tag", "b"]],
+        "not UTF-8": "http://host/%FF?x=%FF#%FF",
     }
 
 
@@ -46,11 +54,11 @@ async def test_documented_example(run_code):
     code = """
 from uri import URL
 
-url = URL.parse("https://user:p%40ss@api.example.com/v1?tag=a&tag=b")
+url = URL("https://user:p%40ss@api.example.com/v1?tag=a&tag=b")
 {
     "password": url.password,
-    "tags": url.params()["tag"],
-    "next": (url / "items").with_query({"page": 2}),
+    "tags": url.query.getall("tag"),
+    "next": (url / "items") % {"page": 2},
 }
 """
     assert await run_code(Registry("test", "1", extensions=[CodeMode()]), code) == {
