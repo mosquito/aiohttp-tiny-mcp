@@ -810,6 +810,32 @@ Call `sandbox.budget()` to inspect configured limits. Set these options on `Code
 Each limit protects one resource. The tables say what each option limits
 and what happens when a program reaches it.
 
+The diagram shows two programs on one time line. The first program reads
+two pages and asks the user. Each computation between host calls stays
+under `turn_timeout`, host calls do not count toward it, and the user input
+stops the `timeout` timer. The second program never calls the host, so
+`turn_timeout` stops it after 0.5 s.
+
+```{mermaid}
+gantt
+    title Time limits of two programs
+    dateFormat x
+    axisFormat %S.%L s
+    section Reads pages
+    Wait for a worker (timeout)              : 0, 200
+    Compute, under turn_timeout              : active, 200, 400
+    await tools.orders(), host call          : done, 400, 1200
+    Compute page 1, under turn_timeout       : active, 1200, 1600
+    await cursor.next(), host call           : done, 1600, 2300
+    Compute page 2, under turn_timeout       : active, 2300, 2700
+    await sandbox.confirm(), timer stopped   : crit, 2700, 4000
+    Compute the result, under turn_timeout   : active, 4000, 4200
+    section while True
+    Wait for a worker (timeout)              : 0, 200
+    Compute without host calls               : active, 200, 700
+    Stopped by turn_timeout                  : milestone, crit, 700, 700
+```
+
 **Server resources.** These limits decide how many programs run at once and
 how much memory they take.
 
