@@ -182,3 +182,32 @@ result
         assert not result.is_error
         assert json.loads(result.content[0].text) == "error"
     assert done.count(-1) == 1
+
+
+async def test_wait_keeps_each_result_and_error(run_code):
+    registry = Registry("test", "1", extensions=[CodeMode()])
+
+    class Sensor(BaseModel):
+        sensor: str
+
+    @registry.tool
+    async def read(args: Sensor) -> int:
+        if args.sensor == "west":
+            raise RuntimeError("Unknown sensor.")
+        return len(args.sensor)
+
+    # The example of docs/guide/code-mode.md.
+    code = """
+import asyncio, tools
+
+tasks = [asyncio.create_task(tools.read(sensor=name)) for name in ("north", "south", "west")]
+await asyncio.wait(tasks)
+{
+    "values": [task.result() for task in tasks if task.exception() is None],
+    "errors": [str(task.exception()) for task in tasks if task.exception() is not None],
+}
+"""
+    assert await run_code(registry, code) == {
+        "values": [5, 5],
+        "errors": ["RuntimeError: Unknown sensor."],
+    }

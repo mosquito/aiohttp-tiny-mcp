@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -80,6 +81,77 @@ async def test_page_two_asks(push):
             )
     assert json.loads(result.content[0].text) == EXPECTED
     assert calls == [("a", None), ("a", "a+/="), ("a", "a+/="), ("a", "last")]
+
+
+FOR = """
+import tools
+c = await tools.rows(group="a")
+pages = []
+for page in c:
+    pages.append(page)
+[pages, c.next_cursor, c.done]
+"""
+
+
+@pytest.mark.parametrize("push", [True, False])
+async def test_for_asks_between_pages(push):
+    calls = []
+    store = MemorySessionStore()
+
+    def node():
+        return server(calls, ask=True, store=store, max_calls=3)
+
+    if push:
+        async with connect(node(), adapter="2025-11-25", answers={"Read more": {}}) as client:
+            result = await client.call_tool("code_mode", {"code": FOR})
+    else:
+        async with over_http(node()) as client:
+            asked = await client.call_tool("code_mode", {"code": FOR})
+        (key,) = asked["inputRequests"]
+        async with over_http(node()) as client:
+            result = await client.call_tool(
+                "code_mode",
+                {"code": FOR},
+                request_state=asked["requestState"],
+                input_responses={key: elicit_accept({})},
+            )
+    assert json.loads(result.content[0].text) == [
+        [[{"name": "a"}], [], [{"name": "end"}]],
+        None,
+        True,
+    ]
+    assert calls == [("a", None), ("a", "a+/="), ("a", "a+/="), ("a", "last")]
+
+
+async def test_for_cannot_ask_while_other_calls_run():
+    calls = []
+    registry = server(calls, ask=True, store=MemorySessionStore())
+
+    class Empty(BaseModel):
+        pass
+
+    @registry.tool
+    async def slow(args: Empty) -> int:
+        await asyncio.sleep(0.2)
+        return 1
+
+    code = """
+import asyncio, tools
+
+async def read():
+    try:
+        for page in await tools.rows(group="a"):
+            pass
+    except ToolError as exc:
+        return str(exc)
+
+await asyncio.gather(tools.slow(), read())
+"""
+    async with over_http(registry) as client:
+        result = await client.call_tool("code_mode", {"code": code})
+    other, error = json.loads(result.content[0].text)
+    assert error.startswith("A for loop over a cursor cannot ask the user")
+    assert other == 1
 
 
 async def test_cursor_catalogue_and_continuation():

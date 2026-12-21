@@ -192,6 +192,25 @@ result of the first, await the first call before you start the second.
 Creating a coroutine alone does not run the operation. The sandbox does
 not support the `return_exceptions` argument of `gather`.
 
+`gather` stops at the first error. If one failed call must not stop the
+others, make a task for each call and wait for all of them with
+`asyncio.wait`. Then read `task.exception()` and `task.result()`:
+
+```{code-block} python
+import asyncio, tools
+
+tasks = [asyncio.create_task(tools.read(sensor=name)) for name in ("north", "south", "west")]
+await asyncio.wait(tasks)
+{
+    "values": [task.result() for task in tasks if task.exception() is None],
+    "errors": [str(task.exception()) for task in tasks if task.exception() is not None],
+}
+```
+
+```json
+{"values": [5, 5], "errors": ["RuntimeError: Unknown sensor."]}
+```
+
 Catch `ToolError` around a failed operation. This name is an alias for
 `RuntimeError`. The message includes all text blocks in order, one per line.
 An unhandled error gives an MCP tool error. If the error text exceeds
@@ -228,6 +247,23 @@ while (page := await cursor.next()) is not None:
 total
 ```
 
+A `for` loop reads the same pages, one page for each iteration. The loop
+ends after the last page.
+
+```{code-block} python
+import tools
+
+total = 0
+for page in await tools.amounts(site="north"):
+    total += sum(page)
+total
+```
+
+The program stops while the loop reads a page, so a question from the tool
+comes between pages and uses the same resume mechanism. Use the `for` loop
+outside `asyncio.gather` and other concurrent calls: a question on a page
+gives `ToolError` if other calls still run.
+
 To stop early, return `cursor.next_cursor` after the last page you use.
 When the token is present, pass it unchanged with the same filters to
 a new program. The new program uses the current permissions. A question
@@ -248,6 +284,12 @@ returns `[]`. Use `next()` if you need page boundaries.
 
 Use `fetch_all()` only if all remaining items fit in interpreter memory.
 Returning the list also consumes the [output budget](#limits).
+
+To read only the first items, use `await cursor.take(n)`. It reads pages until
+it has `n` items and returns at most `n`. The other items of the last page stay
+in the cursor, and the next `next()`, `take()` or `fetch_all()` in the same
+program returns them first. `cursor.next_cursor` points after the last page
+that the cursor read, so a later program does not get these items.
 
 <!-- name: async test_code_mode_pages; fixtures: monty -->
 ```python

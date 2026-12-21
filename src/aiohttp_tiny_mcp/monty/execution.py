@@ -22,6 +22,10 @@ from .dispatch import pending as read_pending
 from .runtime import Runtime, bounded_json, monty
 from .snapshots import unpack
 
+# The interpreter stops at a call of these functions until the host gives the result.
+# A synchronous method, such as Cursor.__next__, can use them.
+BLOCKING = frozenset({"_pages.read"})
+
 
 class Checkpoint(BaseModel):
     model_config = ConfigDict(ser_json_bytes="base64", val_json_bytes="base64", allow_inf_nan=False)
@@ -177,6 +181,25 @@ async def execute(
     deadline = clock() + (checkpoint.seconds if checkpoint else limits.timeout)
     running: dict[int, asyncio.Task[monty.ExternalSettledResult | NeedsInput]] = {}
     waiting: dict[int, NeedsInput] = {}
+
+    def blocking(step: Any) -> monty.AsyncFunctionSnapshot | None:
+        if (
+            isinstance(step, monty.AsyncFunctionSnapshot)
+            and not step.is_os_function
+            and step.function_name in BLOCKING
+        ):
+            return step
+        return None
+
+    def save(step: monty.AsyncFunctionSnapshot | monty.AsyncFutureSnapshot, pending) -> Checkpoint:
+        return Checkpoint(
+            program_id=program_id,
+            snapshot=step.dump(),
+            pending=pending,
+            remaining=bindings.remaining,
+            seconds=deadline - clock(),
+        )
+
     async with runtime.session(
         pool=bindings.pool,
         deadline=deadline,
@@ -206,26 +229,44 @@ async def execute(
                     )
                 except (ValueError, RuntimeError, monty.MontyError):
                     raise ValueError("Invalid Code Mode snapshot.") from None
-                if (
+                if (call := blocking(step)) is not None:
+                    (key, pending), *others = checkpoint.pending.items()
+                    if others or key != call.call_id:
+                        raise ValueError("Invalid pending calls.")
+                    result = await answer(resume, key, pending)
+                    if isinstance(result, NeedsInput):
+                        return save(call, {key: result})
+                    step = await call.resume(result)
+                elif (
                     not isinstance(step, monty.AsyncFutureSnapshot)
                     or set(step.pending_call_ids) != checkpoint.pending.keys()
                 ):
                     raise ValueError("Invalid pending calls.")
-                for key, pending in checkpoint.pending.items():
-                    running[key] = asyncio.create_task(answer(resume, key, pending))
+                else:
+                    for key, pending in checkpoint.pending.items():
+                        running[key] = asyncio.create_task(answer(resume, key, pending))
 
             while not isinstance(step, monty.MontyComplete):
-                if isinstance(step, monty.AsyncFutureSnapshot):
+                if (call := blocking(step)) is not None:
+                    result = await answer(functions[call.function_name], *call.args, **call.kwargs)
+                    if isinstance(result, NeedsInput):
+                        if running or waiting:
+                            # A saved program waits at this call only.
+                            # It cannot keep the other calls.
+                            result = monty.ExternalException(
+                                exception=RuntimeError(
+                                    "A for loop over a cursor cannot ask the user "
+                                    "while other calls run. Use await cursor.next()."
+                                )
+                            )
+                        else:
+                            return save(call, {call.call_id: result})
+                    step = await call.resume(result)
+                elif isinstance(step, monty.AsyncFutureSnapshot):
                     if not running:
                         if not waiting:
                             raise ValueError("Missing host call.")
-                        return Checkpoint(
-                            program_id=program_id,
-                            snapshot=step.dump(),
-                            pending=waiting,
-                            remaining=bindings.remaining,
-                            seconds=deadline - clock(),
-                        )
+                        return save(step, waiting)
                     await asyncio.wait(running.values(), return_when=asyncio.FIRST_COMPLETED)
                     results: dict[int, monty.ExternalSettledResult] = {}
                     for key, task in list(running.items()):
