@@ -77,6 +77,7 @@ Prefer paged tools for large results. For `Cursor[T]`, use
 `cursor = await tools.orders(...)`. This makes a cursor and does not call the
 tool. Each `await cursor.next()` reads one page. Stop at `None`. An empty list
 is a page. Keep only a summary of each page.
+`await cursor.take(n)` gives at most `n` items and reads only the pages it needs.
 `await cursor.fetch_all()` gives all remaining items in one list. Use it only
 if they fit in memory.
 

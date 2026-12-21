@@ -204,6 +204,7 @@ class Catalogue:
                 entry["returns"] = result or "Cursor[Any]"
                 entry["cursor"] = (
                     "await cursor.next() -> list[T] | None, "
+                    "await cursor.take(n) -> list[T], "
                     "await cursor.fetch_all() -> list[T], cursor.next_cursor"
                 )
             elif tool.task:

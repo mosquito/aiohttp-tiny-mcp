@@ -36,7 +36,7 @@ from .runtime import bounded_json, error_message, monty
 if TYPE_CHECKING:
     from . import CodeMode
 
-CURSOR_FIELDS = frozenset({"name", "arguments", "next_cursor", "done"})
+CURSOR_FIELDS = frozenset({"name", "arguments", "next_cursor", "done", "rest"})
 URL_FIELDS = frozenset(uri.URL.__dataclass_fields__)
 QUERY_FIELDS = frozenset(uri.Query.__dataclass_fields__)
 
@@ -352,12 +352,14 @@ class Bindings:
             value.name != "Cursor"
             or fields.keys() != CURSOR_FIELDS
             or not isinstance(fields["arguments"], dict)
+            or not isinstance(fields["rest"], list)
         ):
             return value
         arguments = {key: item for key, item in fields["arguments"].items() if key != "cursor"}
         return (
             f"Cursor(tool={fields['name']!r}, arguments={arguments!r}, "
-            f"cursor={fields['next_cursor']!r}, done={fields['done']!r})"
+            f"cursor={fields['next_cursor']!r}, done={fields['done']!r}"
+            + (f", rest={len(fields['rest'])})" if fields["rest"] else ")")
         )
 
     def tools_module(self) -> str:

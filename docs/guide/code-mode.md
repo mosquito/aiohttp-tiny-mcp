@@ -249,6 +249,12 @@ returns `[]`. Use `next()` if you need page boundaries.
 Use `fetch_all()` only if all remaining items fit in interpreter memory.
 Returning the list also consumes the [output budget](#limits).
 
+To read only the first items, use `await cursor.take(n)`. It reads pages until
+it has `n` items and returns at most `n`. The other items of the last page stay
+in the cursor, and the next `next()`, `take()` or `fetch_all()` in the same
+program returns them first. `cursor.next_cursor` points after the last page
+that the cursor read, so a later program does not get these items.
+
 <!-- name: async test_code_mode_pages; fixtures: monty -->
 ```python
 from pydantic import BaseModel
