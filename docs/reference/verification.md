@@ -84,6 +84,17 @@ for `2025-11-25` and `2026-07-28` separately. Each revision has a list of
 expected failures in `tests/protocol/conformance/`. A new failure or a pass
 on that list fails the job. The artifacts contain the individual checks.
 
+To run the same checks locally, install Node.js with `npx` and select a revision.
+
+```bash
+uv run --locked --no-dev tests/protocol/conformance/server.py 2025-11-25
+uv run --locked --no-dev tests/protocol/conformance/server.py 2026-07-28
+```
+
+The Python script starts the server on a free loopback port and stops it
+when the suite exits. It writes reports to `build/conformance/<revision>/` and
+returns the exit code of the suite.
+
 ## The documentation
 
 The executable Python examples run under

@@ -1,18 +1,18 @@
-"""Serve the fixtures for the official MCP server conformance suite."""
+"""Run the official MCP conformance suite against a local server."""
 
+import argparse
 import asyncio
 import base64
 import io
 import wave
+from pathlib import Path
 
-from aiohttp import web
 from pydantic import BaseModel, ConfigDict
 
 from aiohttp_tiny_mcp import (
     AudioContent,
     CallToolResult,
     EmbeddedResource,
-    Endpoint,
     Exchange,
     ImageContent,
     NeedInput,
@@ -27,6 +27,7 @@ from aiohttp_tiny_mcp import (
 from aiohttp_tiny_mcp.extensions.tasks import Tasks
 from aiohttp_tiny_mcp.protocol.models import CompleteParams
 from aiohttp_tiny_mcp.storage.hub import NOTIFICATIONS, topic
+from aiohttp_tiny_mcp.testing import serving
 
 registry = Registry("conformance", "1", extensions=[Tasks()])
 image = ImageContent(
@@ -416,5 +417,32 @@ async def complete(args: CompleteParams):
     return [args.argument.value + "1"]
 
 
+async def run(revision: str) -> int:
+    async with serving(registry) as url:
+        suite = await asyncio.create_subprocess_exec(
+            "npx",
+            "--yes",
+            "@modelcontextprotocol/conformance@0.2.0",
+            "server",
+            "--url",
+            url,
+            "--spec-version",
+            revision,
+            "--expected-failures",
+            Path(__file__).with_name(f"{revision}.yaml"),
+            "--output-dir",
+            Path("build/conformance") / revision,
+        )
+        try:
+            return await suite.wait()
+        finally:
+            if suite.returncode is None:
+                suite.terminate()
+                await suite.wait()
+
+
 if __name__ == "__main__":
-    web.run_app(Endpoint(registry).app(), host="127.0.0.1", port=8017)
+    parser = argparse.ArgumentParser(description=__doc__)
+    revisions = sorted(path.stem for path in Path(__file__).parent.glob("*.yaml"))
+    parser.add_argument("revision", choices=revisions)
+    raise SystemExit(asyncio.run(run(parser.parse_args().revision)))
