@@ -73,7 +73,7 @@ from .resource_tools import (
 )
 from .specs import ToolSpec
 from .subscriptions import listen, subscribe, unsubscribe
-from .task_tools import handle_result, task_forms
+from .task_tools import TaskForms, handle_result, task_forms
 
 
 def prompt_result(value: Any) -> GetPromptResult:
@@ -425,7 +425,7 @@ class Dispatcher:
             result = result.model_copy(update={"ttl_ms": 0, "cache_scope": "private"})
         return Value(result=result)
 
-    async def call_tool(self, ex: Exchange) -> Outcome:
+    async def call_tool(self, ex: Exchange, *, local_tasks: TaskForms | None = None) -> Outcome:
         spec = self.registry.tools.get(ex.call.target or "")
         if spec is None and "tool" in resource_modes(self.registry, ex.request):
             spec = self.registry.resource_tool_specs.get(ex.call.target or "")
@@ -433,7 +433,7 @@ class Dispatcher:
             spec = self.registry.prompt_tool_specs.get(ex.call.target or "")
         if spec is None:
             spec = extension_tools(self.registry, ex).get(ex.call.target or "")
-        forms = task_forms(self.registry, ex)
+        forms = local_tasks or task_forms(self.registry, ex)
         if (
             spec is None
             or ex.adapter.describe_tool(spec) is None
@@ -473,6 +473,8 @@ class Dispatcher:
                 )
             )
         await ex.drop_tasks(keep=value.task_id)
+        if local_tasks is not None:
+            return Value(result=value)
         if forms.native:
             created = ExtensionResult.model_validate({**value.wire(), "resultType": "task"})
             return Value(result=created)

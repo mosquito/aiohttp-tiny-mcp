@@ -3,16 +3,32 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
-from aiohttp_tiny_mcp import CallToolResult, Exchange, NeedInput, NeedsInput, TextContent
-from aiohttp_tiny_mcp.protocol.core import LOG_LEVELS
+from aiohttp_tiny_mcp import (
+    CallToolResult,
+    Exchange,
+    NeedInput,
+    NeedsInput,
+    TaskHandle,
+    TextContent,
+)
+from aiohttp_tiny_mcp.protocol.core import LOG_LEVELS, failure_text
 from aiohttp_tiny_mcp.protocol.models import CallToolParams, GetPromptParams, ReadResourceParams
 from aiohttp_tiny_mcp.server.resource_auth import resource_refusal, visible_resource
 from aiohttp_tiny_mcp.server.specs import ResourceSpec
+from aiohttp_tiny_mcp.server.task_records import WAIT_STEP, TaskNotFound
+from aiohttp_tiny_mcp.server.task_tools import (
+    TaskCancelled,
+    TaskFailed,
+    TaskGet,
+    TaskNotReady,
+    mcp_task_get,
+)
 
 from .catalogue import Catalogue, attribute
 from .dispatch import Operations, PendingCall
@@ -21,6 +37,25 @@ from .runtime import bounded_json, error_message, monty
 
 if TYPE_CHECKING:
     from . import CodeMode
+
+TASKS_MODULE = """
+import asyncio
+import _jobs
+
+class Job:
+    def __init__(self, reference):
+        self.reference = reference
+        self.pending = None
+
+    async def wait(self):
+        if self.pending is None:
+            self.pending = asyncio.create_task(_jobs.wait(self.reference))
+        return await self.pending
+
+def unpack(pair):
+    ref, value = pair
+    return Job(ref) if ref is not None else value
+"""
 
 
 def tool_value(result: BaseModel) -> Any:
@@ -40,7 +75,7 @@ def tool_value(result: BaseModel) -> Any:
 class Bindings:
     def __init__(self, mode: CodeMode, parent: Exchange) -> None:
         self.mode = mode
-        self.ops = Operations(parent)
+        self.ops = Operations(parent, mode.tool_names)
         self.remaining = mode.limits.max_calls
         self.slots = asyncio.Semaphore(mode.limits.concurrency)
         self.tools = {
@@ -50,6 +85,10 @@ class Bindings:
         }
         self.tool_functions = {key: self.bind(key) for key in self.tools if attribute(key)}
         self.tool_functions["call"] = self.call
+        self.has_jobs = self.ops.forms.available and any(
+            tool.task or tool.task_optional for tool in self.tools.values()
+        )
+        self.jobs: dict[str, tuple[str, str]] = {}
 
     def count_call(self) -> None:
         if not self.remaining:
@@ -116,10 +155,45 @@ class Bindings:
                 raise RuntimeError("Prompt unavailable.")
             arguments = [params.name, params.arguments]
 
-        async def invoke() -> Any:
-            return tool_value(await self.ops.invoke(params, previous))
+        ref: str | None = None
 
-        return await self.run(arguments, invoke, resuming=previous is not None)
+        async def invoke() -> Any:
+            nonlocal ref
+            result = await self.ops.invoke(params, previous)
+            if isinstance(params, CallToolParams) and isinstance(result, TaskHandle):
+                ref = secrets.token_urlsafe(16)
+                self.jobs[ref] = (params.name, result.task_id)
+                return None
+            return tool_value(result)
+
+        value = await self.run(arguments, invoke, resuming=previous is not None)
+        if self.has_jobs and isinstance(params, CallToolParams):
+            return ref, value
+        return value
+
+    def task_id(self, ref: str) -> str:
+        job = self.jobs.get(ref) if isinstance(ref, str) else None
+        if job is None or job[0] not in self.tools or not self.has_jobs:
+            raise RuntimeError("Job unavailable.")
+        return job[1]
+
+    async def wait(self, ref: str) -> Any:
+        async def read() -> Any:
+            args = TaskGet(task_id=self.task_id(ref), wait=WAIT_STEP)
+            try:
+                return tool_value(await mcp_task_get(args, self.ops.parent))
+            except TaskNotReady:
+                return None
+            except TaskNotFound:
+                raise RuntimeError("Job unavailable.") from None
+            except (TaskFailed, TaskCancelled) as exc:
+                raise RuntimeError(failure_text(exc)) from None
+
+        # Release the slot between reads so a queued call can cancel the job.
+        self.count_call()
+        while (value := await self.run(ref, read, resuming=True)) is None:
+            pass
+        return value
 
     def bind(self, name: str) -> Callable[..., Awaitable[Any]]:
         async def call(*args: Any, **kwargs: Any) -> Any:
@@ -190,19 +264,30 @@ class Bindings:
             if args[0] > 0:
                 raise ValueError("Positive sleep durations are disabled.")
             return None
-        if name != "Path.read_text" or str(args[0]) != "/tools.py":
+        if name != "Path.read_text":
+            return monty.NOT_HANDLED
+        if self.has_jobs and str(args[0]) == "/tasks.py":
+            return TASKS_MODULE
+        if str(args[0]) != "/tools.py":
             return monty.NOT_HANDLED
         # Monty starts external calls immediately. A sandbox coroutine waits for await.
+        unpack = (
+            "    from tasks import unpack\n    return unpack(value)\n"
+            if self.has_jobs
+            else "    return value\n"
+        )
         return "".join(
             f"async def {key}(*args, **kwargs):\n"
             "    import _tools\n"
-            f"    return await _tools.{key}(*args, **kwargs)\n"
+            f"    value = await _tools.{key}(*args, **kwargs)\n"
+            f"{unpack}"
             for key in self.tool_functions
         )
 
     def modules(self) -> dict[str, monty.ExternalModule]:
         return {
             "_tools": monty.ExternalModule(self.tool_functions),
+            **({"_jobs": monty.ExternalModule({"wait": self.wait})} if self.has_jobs else {}),
             "resources": monty.ExternalModule({"read": self.read}),
             "prompts": monty.ExternalModule({"get": self.get}),
             "sandbox": monty.ExternalModule(

@@ -23,7 +23,7 @@ from aiohttp_tiny_mcp.server.dispatcher import Dispatcher, refusal
 from aiohttp_tiny_mcp.server.extension_tools import extension_tools
 from aiohttp_tiny_mcp.server.resource_tools import prompt_modes, resource_modes, tool_modes
 from aiohttp_tiny_mcp.server.specs import ToolSpec
-from aiohttp_tiny_mcp.server.task_tools import task_forms
+from aiohttp_tiny_mcp.server.task_tools import NO_TASKS, task_forms
 
 DIRECT = "This operation needs input. Call it directly outside code_mode."
 
@@ -53,20 +53,22 @@ class ChildExchange(Exchange):
 
 
 class Operations(Dispatcher):
-    def __init__(self, parent: Exchange) -> None:
+    def __init__(self, parent: Exchange, allowed: frozenset[str] | None = None) -> None:
         self.parent = parent
         super().__init__(parent.registry)
+        self.forms = task_forms(self.registry, parent)
+        if not self.forms.native and allowed is not None and "mcp_task_get" not in allowed:
+            self.forms = NO_TASKS
 
     def tools(self) -> dict[str, ToolSpec]:
         ex = self.parent
         specs = self.registry.tools | extension_tools(self.registry, ex)
-        forms = task_forms(self.registry, ex)
         return {
             name: spec
             for name, spec in specs.items()
             if name != "code_mode"
             and ex.adapter.describe_tool(spec) is not None
-            and (not spec.task or forms.available)
+            and (not spec.task or self.forms.available)
             and refusal(spec, ex.principal) is None
         }
 
@@ -76,7 +78,7 @@ class Operations(Dispatcher):
             if ex.call.operation is Operation.CALL_TOOL:
                 if ex.call.target not in self.tools():
                     return Failure(FailureKind.UNKNOWN_TARGET, "Tool unavailable.")
-                return await self.call_tool(ex)
+                return await self.call_tool(ex, local_tasks=self.forms)
             if ex.call.operation is Operation.READ_RESOURCE:
                 return await self.read_resource(ex)
             if ex.call.operation is Operation.GET_PROMPT:
