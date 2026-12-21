@@ -71,6 +71,10 @@ Use `await` at the top level. Group independent reads with `asyncio.gather`
 - Pass tool arguments by name. Use `await tools.call("find-item", key="a")`
   for exact names. A tool returns structured data if available, a string
   for one text block, an object for one binary block or a list for multiple blocks.
+- For `Cursor[T]`, use `cursor = await tools.orders(...)`. Each
+  `await cursor.next()` reads one page. Stop at `None`. An empty list is a page.
+  To resume, pass `cursor.next_cursor` as `cursor` with the same filters.
+  Use `await cursor.fetch_all()` only if all remaining lists fit in memory.
 - Import `resources` and use `await resources.read("data://item/a")`.
   Fill in template values first. Read the `contents` field of the result.
 - Import `prompts` and use `await prompts.get("summary", topic="a")`.

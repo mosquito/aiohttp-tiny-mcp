@@ -85,7 +85,7 @@ def references(node: Any) -> Iterator[str]:
             yield from references(item)
 
 
-def return_type(schema: dict[str, Any]) -> str:
+def return_type(schema: dict[str, Any], *, paged: bool = False) -> str:
     """Expand single references and name shared or recursive types."""
     definitions = schema.get("$defs", {})
     counts = Counter(references(schema)) if definitions else {}
@@ -126,7 +126,11 @@ def return_type(schema: dict[str, Any]) -> str:
                 return f"dict[str, {' | '.join(map(render, values))}]"
         return JSON_TYPES.get(kind, "Any")
 
-    lines = [render(schema)]
+    if paged:
+        item = schema.get("properties", {}).get("items", {}).get("items", {})
+        lines = [f"Cursor[{render(item)}]"]
+    else:
+        lines = [render(schema)]
     lines.extend(f"type {name} = {render(node)}" for name, node in shared.items())
     return "\n".join(lines)
 
@@ -191,13 +195,18 @@ class Catalogue:
             result = None
             if schema is not None:
                 if tool._code_mode_returns is None:
-                    tool._code_mode_returns = return_type(schema)
+                    tool._code_mode_returns = return_type(schema, paged=tool.paged)
                 result = tool._code_mode_returns
             elif tool.task or tool.task_optional:
                 kind = tool.bound.task_result
                 if kind in (str, int, float, bool, list, dict):
                     result = kind.__name__
-            if tool.task:
+            if tool.paged:
+                entry["returns"] = result or "Cursor[Any]"
+                entry["cursor"] = (
+                    "await cursor.next(), await cursor.fetch_all(), cursor.next_cursor"
+                )
+            elif tool.task:
                 entry["returns"] = "Job"
                 if result:
                     entry["job_result"] = result
