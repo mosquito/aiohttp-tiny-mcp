@@ -1,0 +1,12 @@
+server:
+  # The endpoint compares Origin with Host but does not restrict local host names.
+  - dns-rebinding-protection
+  # Invalid metadata can give -32600 or a null id instead of -32602 and the request id.
+  - server-stateless
+  # The missing resource error omits data.uri.
+  - sep-2164-resource-not-found
+  # The adapter accepts a number as an elicitation reply.
+  - input-required-result-validate-input
+  # Both scenarios require roots/list. This package does not request file system roots.
+  - input-required-result-basic-list-roots
+  - input-required-result-multiple-input-requests

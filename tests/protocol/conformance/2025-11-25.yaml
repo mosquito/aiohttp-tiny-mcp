@@ -1,0 +1,3 @@
+server:
+  # The endpoint compares Origin with Host but does not restrict local host names.
+  - dns-rebinding-protection

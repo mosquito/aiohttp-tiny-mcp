@@ -10,6 +10,41 @@ env:
   FORCE_COLOR: "1"
 
 jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: ["2025-11-25", "2026-07-28"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - run: uv sync --locked --no-dev
+      - name: Run the official server suite
+        run: |
+          fixtures=tests/protocol/conformance
+          .venv/bin/python "$fixtures/server.py" &
+          server=$!
+          trap 'kill "$server"' EXIT
+          url=http://127.0.0.1:8017/mcp
+          curl --silent --show-error --retry 5 --retry-connrefused -o /dev/null "$url"
+          npx --yes @modelcontextprotocol/conformance@0.2.0 server --url "$url" \
+            --spec-version "${{ matrix.revision }}" \
+            --expected-failures "$fixtures/${{ matrix.revision }}.yaml" \
+            --output-dir reports
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: conformance-${{ matrix.revision }}
+          path: reports
+
   test:
     runs-on: ubuntu-latest
     strategy:

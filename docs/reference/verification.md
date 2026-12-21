@@ -74,6 +74,15 @@ made the difference visible in the first place -- an SSE `data:` line with no
 payload, which the SDK writes to prime a stream and this package's client read
 as JSON.
 
+## Official server conformance suite
+
+The [conformance job](https://github.com/mosquito/aiohttp-tiny-mcp/blob/master/.github/workflows/tests.yml)
+runs the [official suite](https://github.com/modelcontextprotocol/conformance)
+against a local HTTP server on each pull request. It runs the active scenarios
+for `2025-11-25` and `2026-07-28` separately. Each revision has a list of
+expected failures in `tests/protocol/conformance/`. A new failure or a pass
+on that list fails the job. The artifacts contain the individual checks.
+
 ## The documentation
 
 The executable Python examples run under
