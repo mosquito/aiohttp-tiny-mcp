@@ -1,4 +1,6 @@
+import asyncio
 import json
+import logging
 
 import pytest
 from pydantic import BaseModel
@@ -7,7 +9,7 @@ from aiohttp_tiny_mcp import Registry
 from aiohttp_tiny_mcp.testing import connect
 
 pytest.importorskip("pydantic_monty")
-from aiohttp_tiny_mcp.monty import CodeMode  # noqa: E402
+from aiohttp_tiny_mcp.monty import CodeMode, Limits  # noqa: E402
 
 
 async def test_program():
@@ -132,3 +134,90 @@ async def test_errors_and_recovery():
             assert "Traceback" not in error
         result = await client.call_tool("code_mode", {"code": "6*7"})
         assert result.structured_content == 42
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "while True:\n    pass\n",
+        "try:\n    while True:\n        pass\nexcept BaseException:\n    'caught'\n",
+    ],
+)
+async def test_turn_timeout_stops_a_loop(code):
+    registry = Registry("test", "1", extensions=[CodeMode(timeout=30, turn_timeout=0.2)])
+    async with connect(registry) as client:
+        start = asyncio.get_running_loop().time()
+        result = await client.call_tool("code_mode", {"code": code})
+    assert result.is_error
+    assert result.content[0].text.startswith("TimeoutError: turn time limit exceeded")
+    assert asyncio.get_running_loop().time() - start < 10
+
+
+@pytest.mark.parametrize(
+    ("feed", "turn", "text"),
+    [(30, 0.2, "turn time limit exceeded"), (0.2, 30, "feed time limit exceeded")],
+)
+async def test_time_limit_keeps_its_text(monkeypatch, feed, turn, text):
+    interpreter = Limits.interpreter
+    monkeypatch.setattr(
+        Limits,
+        "interpreter",
+        lambda self: {
+            **interpreter(self),
+            "max_feed_duration_secs": feed,
+            "max_turn_duration_secs": turn,
+        },
+    )
+    registry = Registry("test", "1", extensions=[CodeMode(timeout=30, turn_timeout=30)])
+    async with connect(registry) as client:
+        result = await client.call_tool(
+            "code_mode", {"code": "def f():\n    while True:\n        pass\nf()\n"}
+        )
+    assert result.is_error
+    assert result.content[0].text.startswith(f"TimeoutError: {text}")
+
+
+@pytest.mark.parametrize(
+    ("code", "text"),
+    [
+        ("raise TimeoutError('slow sensor')", "TimeoutError: slow sensor"),
+        ("def f():\n    raise TimeoutError\nf()", "TimeoutError"),
+    ],
+)
+async def test_program_timeout_error_keeps_its_text(code, text):
+    registry = Registry("test", "1", extensions=[CodeMode()])
+    async with connect(registry) as client:
+        result = await client.call_tool("code_mode", {"code": code})
+    assert result.is_error
+    assert result.content[0].text == text
+
+
+async def test_failed_worker_is_logged(caplog):
+    registry = Registry("test", "1", extensions=[CodeMode(timeout=3, turn_timeout=0.2)])
+    code = "x = 3 ** 2000000\nfor i in range(1000):\n    y = x * x\n1\n"
+    with caplog.at_level(logging.WARNING, logger="aiohttp_tiny_mcp.monty"):
+        async with connect(registry) as client:
+            result = await client.call_tool("code_mode", {"code": code})
+    assert result.is_error
+    assert result.content[0].text == "The Python worker could not complete the program."
+    [record] = [r for r in caplog.records if r.name == "aiohttp_tiny_mcp.monty"]
+    assert record.levelno == logging.WARNING
+    assert "monty worker" in record.getMessage()
+
+
+async def test_turn_timeout_excludes_host_calls():
+    registry = Registry("test", "1", extensions=[CodeMode(turn_timeout=0.2)])
+
+    class Empty(BaseModel):
+        pass
+
+    @registry.tool
+    async def slow(args: Empty) -> int:
+        await asyncio.sleep(0.1)
+        return 1
+
+    async with connect(registry) as client:
+        result = await client.call_tool(
+            "code_mode", {"code": "import tools\nsum([await tools.slow() for _ in range(5)])"}
+        )
+    assert result.structured_content == 5

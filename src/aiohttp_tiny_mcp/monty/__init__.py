@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import logging
+import sys
 from collections.abc import Callable, Set
-from typing import Any, ClassVar, TypeVar
+from typing import Any, ClassVar, Literal, TypeVar
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, PositiveFloat, PositiveInt
@@ -19,16 +21,21 @@ from .runtime import TIMEOUT, Runtime, bounded_json, error_message, monty
 
 __all__ = ["CodeMode", "Execute"]
 
+log = logging.getLogger(__name__)
+
 F = TypeVar("F", bound=Callable[..., Any])
 
 
 class Limits(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True, allow_inf_nan=False)
     max_processes: PositiveInt | None
+    time_source: Literal["wall", "cpu"] | None
     max_calls: PositiveInt
     max_suspensions: PositiveInt | None
     concurrency: PositiveInt
+    user_concurrency: PositiveInt
     timeout: PositiveFloat
+    turn_timeout: PositiveFloat
     memory_limit: PositiveInt
     max_code_bytes: PositiveInt
     max_argument_bytes: PositiveInt
@@ -38,6 +45,8 @@ class Limits(BaseModel):
     def interpreter(self) -> monty.ResourceLimits:
         return {
             "max_feed_duration_secs": self.timeout,
+            # Stop computation that does not call the host, such as an endless loop.
+            "max_turn_duration_secs": min(self.turn_timeout, self.timeout),
             "max_total_sleep_secs": 0.0,
             "max_memory": self.memory_limit,
             "max_recursion_depth": 128,
@@ -91,10 +100,13 @@ class CodeMode(Extension):
         pool: monty.AsyncMonty | None = None,
         pool_owner: bool = False,
         max_processes: int | None = None,
+        time_source: Literal["wall", "cpu"] | None = None,
         max_calls: int = 1024,
         max_suspensions: int | None = None,
         concurrency: int = 8,
+        user_concurrency: int = 4,
         timeout: float = 60.0,
+        turn_timeout: float = 0.5,
         memory_limit: int = 64 * 1024 * 1024,
         max_code_bytes: int = 64 * 1024,
         max_argument_bytes: int = 256 * 1024,
@@ -106,8 +118,13 @@ class CodeMode(Extension):
             raise TypeError("Use a boolean for pool_owner.")
         if pool is not None and max_processes is not None:
             raise ValueError("Set either pool or max_processes.")
+        if pool is not None and time_source is not None:
+            raise ValueError("Set either pool or time_source.")
         if pool is None and max_processes is None:
             max_processes = 32
+        if pool is None and time_source is None:
+            # Monty supports CPU time only on Linux.
+            time_source = "cpu" if sys.platform.startswith("linux") else "wall"
         self.pool = pool
         self.pool_owner = pool is None or pool_owner
         publish(self)
@@ -120,10 +137,13 @@ class CodeMode(Extension):
                 self.function(module=module, name=name)(fn)
         self.limits = Limits(
             max_processes=max_processes,
+            time_source=time_source,
             max_calls=max_calls,
             max_suspensions=max_suspensions,
             concurrency=concurrency,
+            user_concurrency=user_concurrency,
             timeout=timeout,
+            turn_timeout=turn_timeout,
             memory_limit=memory_limit,
             max_code_bytes=max_code_bytes,
             max_argument_bytes=max_argument_bytes,
@@ -158,6 +178,8 @@ class CodeMode(Extension):
             registry.request_state,
             pool=self.pool,
             pool_owner=self.pool_owner,
+            user_concurrency=self.limits.user_concurrency,
+            time_source=self.limits.time_source or "wall",
         )
 
     async def run(self, ex: Exchange, program_id: str, execute: Execute) -> Any:
@@ -192,12 +214,10 @@ class CodeMode(Extension):
         except TimeoutError:
             return CallToolResult.failure(TIMEOUT)
         except (monty.MontyRuntimeError, monty.MontySyntaxError, ValueError) as exc:
-            if isinstance(exc, monty.MontyRuntimeError) and isinstance(
-                exc.exception(), TimeoutError
-            ):
-                return CallToolResult.failure(TIMEOUT)
             return CallToolResult.failure(error_message(exc, limits.max_output_bytes))
-        except monty.MontyError:
+        except monty.MontyError as exc:
+            # The text can contain details of the worker process, so only the log gets it.
+            log.warning("Code Mode worker failed: %s", exc)
             return CallToolResult.failure("The Python worker could not complete the program.")
 
         try:

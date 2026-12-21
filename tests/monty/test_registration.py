@@ -42,6 +42,9 @@ def test_suspension_limits():
     limits = CodeMode().limits
     assert limits.max_processes == 32
     assert limits.timeout == limits.interpreter()["max_feed_duration_secs"] == 60
+    assert limits.turn_timeout == limits.interpreter()["max_turn_duration_secs"] == 0.5
+    assert limits.budget()["turn_timeout"] == 0.5
+    assert CodeMode(timeout=0.2).limits.interpreter()["max_turn_duration_secs"] == 0.2
     assert limits.memory_limit == limits.interpreter()["max_memory"] == 64 * 1024 * 1024
     assert limits.max_calls == 1024
     assert limits.concurrency == 8

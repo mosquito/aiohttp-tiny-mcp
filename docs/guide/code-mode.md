@@ -807,18 +807,69 @@ asyncio.run(main())
 
 Call `sandbox.budget()` to inspect configured limits. Set these options on `CodeMode`.
 
-| Option | Default | Scope |
-| --- | ---: | --- |
-| `max_processes` | 32 | Workers per registry and event loop in each server process |
-| `max_calls` | 1024 | MCP operations, application functions and all `sandbox` calls per program |
-| `max_suspensions` | Automatic | Host calls, future resolutions and other Monty events per program |
-| `concurrency` | 8 | Concurrent calls in a program |
-| `timeout` | 60 s | Time in the worker queue, the program and host calls. The timer stops for user input. |
-| `memory_limit` | 64 MiB | Interpreter allocations |
-| `max_code_bytes` | 64 KiB | UTF-8 source |
-| `max_argument_bytes` | 256 KiB | JSON arguments per call |
-| `max_result_bytes` | 1 MiB | JSON result per call |
-| `max_output_bytes` | 256 KiB | Final JSON value |
+Each limit protects one resource. The tables say what each option limits
+and what happens when a program reaches it.
+
+The diagram shows two programs on one time line. The first program reads
+two pages and asks the user. Each computation between host calls stays
+under `turn_timeout`, host calls do not count toward it, and the user input
+stops the `timeout` timer. The second program never calls the host, so
+`turn_timeout` stops it after 0.5 s.
+
+```{mermaid}
+gantt
+    title Time limits of two programs
+    dateFormat x
+    axisFormat %S.%L s
+    section Reads pages
+    Wait for a worker (timeout)              : 0, 200
+    Compute, under turn_timeout              : active, 200, 400
+    await tools.orders(), host call          : done, 400, 1200
+    Compute page 1, under turn_timeout       : active, 1200, 1600
+    await cursor.next(), host call           : done, 1600, 2300
+    Compute page 2, under turn_timeout       : active, 2300, 2700
+    await sandbox.confirm(), timer stopped   : crit, 2700, 4000
+    Compute the result, under turn_timeout   : active, 4000, 4200
+    section while True
+    Wait for a worker (timeout)              : 0, 200
+    Compute without host calls               : active, 200, 700
+    Stopped by turn_timeout                  : milestone, crit, 700, 700
+```
+
+**Server resources.** These limits decide how many programs run at once and
+how much memory they take.
+
+| Option | Default | What it limits | When it is reached |
+| --- | ---: | --- | --- |
+| `max_processes` | 32 | Interpreter workers per registry and event loop in each server process. Each running program holds one worker. | A new program waits for a free worker within its `timeout`. |
+| `user_concurrency` | 4 | Programs of one authenticated identity that run at the same time, in each server process. Keeps one caller from taking all workers. | Another program of that identity waits for a place within its `timeout`. |
+| `memory_limit` | 64 MiB | Interpreter allocations of one program. With 32 workers, the interpreters use at most about 2.2 GiB. | The program stops with `MemoryError`. |
+
+**Time.** These limits decide how long a program can hold a worker.
+
+| Option | Default | What it limits | When it is reached |
+| --- | ---: | --- | --- |
+| `timeout` | 60 s | Elapsed time of the program: the wait for a worker, the computation and host calls. The timer stops for user input. | The program stops with "The program timed out." |
+| `turn_timeout` | 0.5 s | Computation between two host calls. Stops a loop such as `while True: pass`. Host calls and user input do not count. | The program stops with an error that it cannot catch, for example "TimeoutError: turn time limit exceeded: 500.2ms > 500ms". |
+| `time_source` | Automatic | The clock of the interpreter limits: `"cpu"` on Linux, `"wall"` on other systems. With `"cpu"`, a busy processor does not take time from a program. | Not a limit. |
+
+**Calls.** These limits decide how much work a program can ask from the server.
+
+| Option | Default | What it limits | When it is reached |
+| --- | ---: | --- | --- |
+| `max_calls` | 1024 | MCP operations, application functions and `sandbox` calls of one program, including page reads. Bounds the writes that one program can make. | The call raises `ToolError`, which the program can catch. |
+| `concurrency` | 8 | Calls of one program that run at the same time. | Other calls wait until a call finishes. |
+| `max_suspensions` | Automatic | Host calls, future resolutions and other interpreter events of one program. A safety net under `max_calls`. | The program stops with an error that it cannot catch. |
+
+**Data size.** These limits bound the data that passes between the program,
+the server and the client.
+
+| Option | Default | What it limits | When it is reached |
+| --- | ---: | --- | --- |
+| `max_code_bytes` | 64 KiB | UTF-8 source of the program. | The server refuses the program before it starts. |
+| `max_argument_bytes` | 256 KiB | JSON arguments of one call. | The call raises `ToolError`. |
+| `max_result_bytes` | 1 MiB | JSON result of one call, for example one page. | The call raises `ToolError`. |
+| `max_output_bytes` | 256 KiB | The final JSON value of the program. | The program returns an error instead of the value. |
 
 The higher call limit also applies to tools that write data. Set a lower
 `max_calls` if necessary. A node cannot resume a saved program if its
@@ -833,16 +884,53 @@ before it reaches `max_calls`. Use `sandbox.budget()` to see the effective limit
 Loops over local data use time but do not count toward `max_calls`. Read
 records in batches and process their fields in the program when possible.
 
-With the built-in pool, each authenticated identity can use up to
-`max(1, max_processes - 1)` workers at a time. A second caller can use the
-remaining worker. For a supplied pool, the application controls access to
-workers. Code Mode cannot determine the pool size for `sandbox.budget()`.
-Anonymous requests share the pool without an identity limit. With one worker,
-other callers wait until the current program finishes or pauses for input.
+`turn_timeout` stops a program that computes without a host call for too
+long, for example `while True: pass`. Without it, such a program holds a
+worker until `timeout`. Each tool call, page read or other host call starts
+the count again. In 0.5 s, a program can run a double `for` loop over about
+1,000 records of a page that compares two fields of each pair. A value larger
+than `timeout` has the effect of `timeout`. The limit applies to each program,
+so it is the same on one server process, on several processes and on several
+hosts.
+
+A loop that calls the host on each pass, such as
+`while True: await asyncio.sleep(0)`, starts the `turn_timeout` count again
+on each pass. Each host call counts toward `max_suspensions`, and tool and
+`sandbox` calls also count toward `max_calls`. With the default limits, such
+a loop stops after a few thousand passes. `asyncio.sleep` with a positive
+duration raises `ValueError`. A loop over a slow tool, such as
+`while True: await tools.slow()`, makes few calls and little computation, so
+it holds its worker until `timeout` or `max_calls`. `user_concurrency` limits
+the number of such programs that one identity can run at the same time.
+
+`time_source` selects the clock that measures the work of the interpreter.
+With `"cpu"`, a program gets its full `turn_timeout` of processor time even
+when other programs keep all processors busy. Monty supports `"cpu"` only on
+Linux, so the default is `"cpu"` on Linux and `"wall"` on other systems. Set
+`"wall"` to measure elapsed time. The program `timeout` that includes host
+calls and the worker queue always uses elapsed time. A supplied `pool` has its
+own clock, so `time_source` cannot be set with it. Each server process makes
+its own pool with this clock, so the setting is the same on one process, on
+several processes and on several hosts with the same operating system.
+
+`user_concurrency` limits the programs of one authenticated identity that
+run at the same time, with any pool. Another program of that identity waits
+for a place within its `timeout`, so programs of other callers can use the
+other workers. A program that is saved while it waits for user input gives
+its place back.
+Anonymous requests have no reliable identity, so this limit does not apply
+to them. The count is kept in each server process: with several processes
+or hosts, an identity can run `user_concurrency` programs in each of them.
+Code Mode cannot determine the pool size of a supplied pool for
+`sandbox.budget()`.
 
 Each program gets a fresh session. The interpreter uses the same time limit
 as the program. Positive sleep durations are disabled. The recursion depth
-limit is 128. A single operation can finish after the timer. Process memory
+limit is 128. A single operation can finish after the timer. When one
+operation, such as a multiplication of very large integers, runs longer than
+`turn_timeout` and one more second, Monty stops the worker. The agent then
+gets "The Python worker could not complete the program.", and the server log
+gets a warning with the Monty text. Process memory
 can exceed the interpreter allocation limit. Host functions run outside that
 limit. A synchronous function can continue in a thread after cancellation.
 
