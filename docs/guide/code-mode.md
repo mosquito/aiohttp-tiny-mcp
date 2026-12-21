@@ -192,6 +192,25 @@ result of the first, await the first call before you start the second.
 Creating a coroutine alone does not run the operation. The sandbox does
 not support the `return_exceptions` argument of `gather`.
 
+`gather` stops at the first error. If one failed call must not stop the
+others, make a task for each call and wait for all of them with
+`asyncio.wait`. Then read `task.exception()` and `task.result()`:
+
+```{code-block} python
+import asyncio, tools
+
+tasks = [asyncio.create_task(tools.read(sensor=name)) for name in ("north", "south", "west")]
+await asyncio.wait(tasks)
+{
+    "values": [task.result() for task in tasks if task.exception() is None],
+    "errors": [str(task.exception()) for task in tasks if task.exception() is not None],
+}
+```
+
+```json
+{"values": [5, 5], "errors": ["RuntimeError: Unknown sensor."]}
+```
+
 Catch `ToolError` around a failed operation. This name is an alias for
 `RuntimeError`. The message includes all text blocks in order, one per line.
 An unhandled error gives an MCP tool error. If the error text exceeds

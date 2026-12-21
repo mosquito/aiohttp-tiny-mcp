@@ -63,7 +63,9 @@ rows = await asyncio.gather(tools.read(sensor="north"), tools.read(sensor="south
 - Pass tool arguments by name. For an exact name, use
   `await tools.call("find-item", key="a")`.
 - Group independent calls with `asyncio.gather`. Give it positional
-  arguments only.
+  arguments only. If one failed call must not stop the others, make tasks
+  with `asyncio.create_task`, use `await asyncio.wait(tasks)`, and read
+  `task.exception()` and `task.result()`.
 - A tool gives structured data if available. Otherwise one text block gives
   a string, one other block gives an object, and no or many blocks give a list.
 - Use `r = await resources.read("data://item/a")` after `import resources`.
