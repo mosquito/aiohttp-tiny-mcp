@@ -96,7 +96,7 @@ import sandbox
             tools = {t.name: t for t in await client.list_tools()}
             assert "code_search" not in tools
             description = tools["code_mode"].description
-            assert "import sandbox" in description and "sandbox.budget()" in description
+            assert "import sandbox" in description and "sandbox.search(query)" in description
             assert "secret" not in description
             result = await client.call_tool("code_mode", {"code": code})
             assert not result.is_error, result
