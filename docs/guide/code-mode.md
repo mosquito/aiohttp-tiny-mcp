@@ -58,6 +58,19 @@ in each program. The **last expression** supplies the JSON result. Use
 string keys for objects. The server discards `print` output. On older
 protocol revisions, read the JSON text from `result.content[0].text`.
 
+To stop early, use `return` at the top level of the program. Its value
+becomes the result, and the server does not run the remaining statements.
+
+```{code-block} python
+import tools
+
+for site in ("north", "south", "west"):
+    row = await tools.read(sensor=site)
+    if row["celsius"] > 30:
+        return {"first_above_limit": site}
+{"first_above_limit": None}
+```
+
 ## Find operations
 
 Run `import sandbox` and use the smallest query that gives you the

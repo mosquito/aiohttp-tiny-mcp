@@ -5,6 +5,7 @@ DEFAULT_GUIDE = (
 
 Pass Python source in `code`. Each new program starts a fresh sandbox. The last
 expression gives the JSON result. Use string keys. The sandbox ignores `print`.
+To stop early, use `return value` at the top level of the program.
 
 ## Find available operations
 
