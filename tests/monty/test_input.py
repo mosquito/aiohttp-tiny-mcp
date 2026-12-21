@@ -40,12 +40,13 @@ answer = await tools.confirm(name=item)
 }
 
 
-def server(writes, *, owner="alice", scopes=frozenset(), **settings):
+def server(writes, *, owner="alice", scopes=frozenset(), mode=None, **settings):
     async def identify(ex, handler):
         ex.principal = Principal(subject=owner, scopes=scopes)
         return await handler(ex)
 
-    mode = CodeMode(max_calls=3, max_processes=1)
+    if mode is None:
+        mode = CodeMode(max_calls=3, max_processes=1)
     registry = Registry("test", "1", middlewares=[identify], extensions=[mode], **settings)
 
     @registry.tool
@@ -74,6 +75,65 @@ def server(writes, *, owner="alice", scopes=frozenset(), **settings):
 def reply(asked, result):
     (key,) = asked["inputRequests"]
     return {"request_state": asked["requestState"], "input_responses": {key: result}}
+
+
+@pytest.mark.parametrize("push", [False, True])
+async def test_program_files_after_input(push):
+    store = MemorySessionStore()
+    files = {}
+    pauses = []
+    runs = []
+    writes = []
+
+    class FileMode(CodeMode):
+        async def run(self, ex, program_id, execute):
+            assert ex.principal.subject == "alice"
+            runs.append(program_id)
+            if program_id not in files:
+                files[program_id] = monty.OSAccess([monty.MemoryFile("/tmp/source", "data")])
+            try:
+                return await execute(os=files[program_id], cwd="/tmp")
+            except NeedInput:
+                pauses.append(program_id)
+                raise
+
+    def node():
+        return server(writes, mode=FileMode(), session_store=store)
+
+    program = {
+        "code": """
+from pathlib import Path
+import tools
+path = Path("item")
+path.write_text(await tools.write())
+await tools.confirm(name=path.read_text())
+[path.read_text(), await tools.finish()]
+"""
+    }
+    if push:
+        async with connect(
+            node(), adapter="2025-11-25", answers={"First": None, "Second": {}}
+        ) as client:
+            result = await client.call_tool("code_mode", program)
+    else:
+
+        async def call(**kwargs):
+            async with over_http(node()) as client:
+                return await client.call_tool("code_mode", program, **kwargs)
+
+        first = await call()
+        second = await call(**reply(first, elicit_decline()))
+        result = await call(**reply(second, elicit_accept({})))
+    assert json.loads(result.content[0].text) == ["item", "done"]
+    assert writes == [1]
+    assert runs == [runs[0]] * 3
+    assert pauses == runs[:2]
+    async with connect(node()) as client:
+        other = await client.call_tool(
+            "code_mode", {"code": "from pathlib import Path\nPath('item').exists()"}
+        )
+        assert other.structured_content is False
+    assert runs[-1] != runs[0]
 
 
 @pytest.mark.parametrize("size", [0, 1024 * 1024])

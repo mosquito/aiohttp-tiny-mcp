@@ -327,6 +327,68 @@ To add instructions for this server, set
 `GUIDE = CodeMode.GUIDE + extra_text` in a subclass of `CodeMode`. Both
 `sandbox.guide()` and `code-mode://guide` show this text to all callers.
 
+### Supply a worker pool
+
+By default, Code Mode starts its own pool on the first call and closes it
+when the registry closes. To share workers, start an `AsyncMonty` pool in
+your application and pass `CodeMode(pool=pool)` to each registry on the
+same event loop. The application closes the pool after all registries stop.
+
+To let one registry start and close a pool that you configure, pass
+`CodeMode(pool=AsyncMonty(max_processes=4), pool_owner=True)`. Do not
+start that pool yourself. For a supplied pool, `pool_owner` defaults to
+`False`.
+
+Set `max_processes` on the pool or on `CodeMode`. You cannot set it on
+`CodeMode` with `pool`. The program `timeout` still applies.
+
+### Give a program a virtual file system
+
+Override `run` to give the program files without exposing a host directory.
+This example shares workers and gives each call a new in-memory file.
+
+<!-- name: async test_code_mode_files; fixtures: monty -->
+```python
+from pydantic_monty import AsyncMonty, MemoryFile, OSAccess
+
+from aiohttp_tiny_mcp import Registry
+from aiohttp_tiny_mcp.monty import CodeMode
+from aiohttp_tiny_mcp.testing import connect
+
+
+class ReportMode(CodeMode):
+    GUIDE = CodeMode.GUIDE + "\nRead temperatures from /data/temperatures.txt."
+
+    async def run(self, ex, program_id, execute):
+        fs = OSAccess(files=[MemoryFile("/data/temperatures.txt", "21 34 27")])
+        return await execute(os=fs, cwd="/data")
+
+
+program = """
+from pathlib import Path
+values = Path("temperatures.txt").read_text().split()
+max(int(value) for value in values)
+"""
+async with AsyncMonty(max_processes=4) as pool:
+    registry = Registry("reports", "1", extensions=[ReportMode(pool=pool)])
+    async with connect(registry) as client:
+        result = await client.call_tool("code_mode", {"code": program})
+        assert result.structured_content == 34
+```
+
+Use `ex` to check the caller's access. Call `execute` once and return its
+result. You can pass a Monty OS handler (`os`), a directory mount or list
+of mounts (`mount`), and a working directory (`cwd`). To select a different
+pool for this call, pass an open pool to `execute(pool=pool)`. Your application
+owns these resources.
+
+When a tool asks for input, `execute` raises `NeedInput`. Let it propagate.
+Code Mode calls `run` again with the same `program_id` after the reply.
+The snapshot keeps the working directory. Supply the same paths and mounts
+on each call. If the program writes files, save them under `program_id`
+where any node can read them. Your application must remove them after
+completion or expiry. A client can leave a question unanswered.
+
 ## Run Code Mode on multiple nodes
 
 A load balancer can send an answer to a different node. The protocol
@@ -548,8 +610,10 @@ before it reaches `max_calls`. Use `sandbox.budget()` to see the effective limit
 Loops over local data use time but do not count toward `max_calls`. Read
 records in batches and process their fields in the program when possible.
 
-Each authenticated identity can use up to `max(1, max_processes - 1)` workers
-at a time. With the default pool, a second caller can use the remaining worker.
+With the built-in pool, each authenticated identity can use up to
+`max(1, max_processes - 1)` workers at a time. A second caller can use the
+remaining worker. For a supplied pool, the application controls access to
+workers. Code Mode cannot determine the pool size for `sandbox.budget()`.
 Anonymous requests share the pool without an identity limit. With one worker,
 other callers wait until the current program finishes or pauses for input.
 
@@ -564,7 +628,7 @@ limit. A synchronous function can continue in a thread after cancellation.
 Code Mode gives a program no new permissions. Each operation uses the original
 caller, authorization checks and middleware.
 
-Monty runs the program in a separate worker process. The program cannot
+Monty runs the program in a separate worker process. By default, the program cannot
 directly access host files, processes, environment variables or the
 network. If a worker fails, Monty replaces it. The program cannot call
 `code_mode` recursively. Use the resource and prompt modules to access
@@ -579,6 +643,9 @@ Review the effects of the operations you permit.
   revisions that support annotations.
 - Application functions are trusted host code. They run outside the
   interpreter limits.
+- Expose only the files that the caller can use. Set storage limits in
+  your file system. A mount takes precedence over the OS handler. Keep
+  mounts outside the paths for `tools.py` and `tasks.py` in the working directory.
 - The server does not restart the program or undo its work. Completed writes
   persist after errors or timeouts. Check the result before you retry.
 - Process memory can exceed `memory_limit`. Limit the server process with the
