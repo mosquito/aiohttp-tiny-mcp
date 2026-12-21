@@ -95,8 +95,9 @@ publishing declarations a client cannot use. Before upgrading:
   `access_log.install_token_filter()`. This keeps one filter that covers the
   credential names declared by all configured policies.
 
-The new completion API and icon presets are additions; they do not replace a
-released sampling API or add roots support.
+All supported revisions provide model sampling through
+[`ex.completion()`](../guide/asking.md#completions-asking-the-clients-model).
+The package does not support roots.
 
 **Tool names.** The specification's rule is a character set and a length, and
 this package refuses a name that breaks it at registration. The official SDK

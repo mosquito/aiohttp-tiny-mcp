@@ -399,8 +399,7 @@ assert done.content[0].text == "went ahead"
 
 ## Completions: asking the client's model
 
-A question goes to a person. `ex.completion` goes to the client's model, which is
-the other thing a server may ask for:
+Use `ex.completion()` for sampling. It asks the client's model to generate a reply.
 
 <!-- name: async test_asking_completion; fixtures: serve -->
 ```python
