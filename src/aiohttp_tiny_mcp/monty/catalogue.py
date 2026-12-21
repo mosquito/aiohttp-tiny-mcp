@@ -204,7 +204,8 @@ class Catalogue:
             if tool.paged:
                 entry["returns"] = result or "Cursor[Any]"
                 entry["cursor"] = (
-                    "await cursor.next(), await cursor.fetch_all(), cursor.next_cursor"
+                    "await cursor.next() -> list[T] | None, "
+                    "await cursor.fetch_all() -> list[T], cursor.next_cursor"
                 )
             elif tool.task:
                 entry["returns"] = "Job"

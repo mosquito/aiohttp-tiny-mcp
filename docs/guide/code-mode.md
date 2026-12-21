@@ -178,10 +178,13 @@ When the token is present, pass it unchanged with the same filters to
 a new program. The new program uses the current permissions. A question
 on a page uses the usual [resume mechanism](#run-code-mode-on-multiple-nodes).
 
-This example runs two programs. The second uses `fetch_all()` to read
-the remaining pages as a list of lists. It keeps empty pages. Use it
-only for small results. All the remaining pages must fit in interpreter
-memory. Returning them also consumes the [output budget](#limits).
+This example runs two programs. The second uses `fetch_all()` to collect
+all remaining items in one list. Empty pages add no items. Each dictionary
+or list stays intact as one item. After the last page, `fetch_all()`
+returns `[]`. Use `next()` if you need page boundaries.
+
+Use `fetch_all()` only if all remaining items fit in interpreter memory.
+Returning the list also consumes the [output budget](#limits).
 
 <!-- name: async test_code_mode_pages; fixtures: monty -->
 ```python
@@ -225,7 +228,7 @@ cursor = await tools.call("amounts", site="north", cursor={token!r})
 await cursor.fetch_all()
 """
     result = await client.call_tool("code_mode", {"code": rest})
-    assert result.structured_content == [[], [30]]
+    assert result.structured_content == [30]
 ```
 
 ## Wait for MCP tasks

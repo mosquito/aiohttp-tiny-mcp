@@ -76,7 +76,8 @@ Use `await` at the top level. Group independent reads with `asyncio.gather`
   `cursor = await tools.orders(...)`. Each
   `await cursor.next()` reads one page. Stop at `None`. An empty list is a page.
   To resume, pass `cursor.next_cursor` as `cursor` with the same filters.
-  Use `await cursor.fetch_all()` only if all remaining lists fit in memory.
+  `await cursor.fetch_all()` returns all remaining items in one list.
+  Use it only if they fit in memory.
 - Import `resources` and use `await resources.read("data://item/a")`.
   Fill in template values first. Read the `contents` field of the result.
 - Import `prompts` and use `await prompts.get("summary", topic="a")`.
