@@ -95,6 +95,12 @@ assert (
 
 A request pinned to `2026-07-28` must still satisfy that revision's HTTP binding.
 
+Over [stdio](../deployment/transports.md#stdio), use
+`run_stdio(registry, mcp="2025-11-25")` or pass the same `mcp` value to
+`serve_stdio()`. The `adapters` argument sets the available revisions.
+The `mcp` argument selects one of them for the connection. With `mcp=None`,
+the server selects the revision automatically.
+
 ## Refusal
 
 An unsupported version is refused with the list of what is supported and what

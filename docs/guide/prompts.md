@@ -140,8 +140,8 @@ The option is a set, as [`resources`](resources.md#access-through-tools) is.
 Repeat it to get more than one form, such as `?prompts=tool&prompts=native`.
 A form that the URL does not name is not available: with `?prompts=resource`
 alone, the server declares no `prompts` capability and refuses the native
-methods. An unknown value returns HTTP 400. Over stdio, pass
-`prompts="resource"` or `prompts="tool"` to `run_stdio()`.
+methods. An unknown value returns HTTP 400. Over [stdio](../deployment/transports.md#stdio),
+pass `prompts="tool"` for tools only or `prompts={"native", "tool"}` for both modes.
 
 Each form uses the same prompt handler and argument validation as
 `prompts/get`. The result contains `messages` and any `description` that the

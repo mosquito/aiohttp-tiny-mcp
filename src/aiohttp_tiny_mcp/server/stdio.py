@@ -9,13 +9,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Set
 from contextlib import suppress
 from dataclasses import replace
 from typing import Any, Literal
 
 from aiohttp_tiny_mcp.protocol.adapter import Adapter
 from aiohttp_tiny_mcp.protocol.core import (
+    VERSION_QUERY_PARAM,
     Call,
     DecodeFailure,
     Failure,
@@ -31,7 +32,13 @@ from .batch import check_batch_concurrency, run_batch
 from .dispatcher import Dispatcher
 from .exchange import Exchange, is_reply, relay_reply
 from .registry import Registry
-from .resource_tools import TOOL_MODES
+from .resource_tools import (
+    check_options,
+    select_extensions,
+    select_prompts,
+    select_resources,
+    select_tools,
+)
 from .tasks import stop
 
 log = logging.getLogger("aiohttp_tiny_mcp")
@@ -39,6 +46,10 @@ log = logging.getLogger("aiohttp_tiny_mcp")
 Reply = Mapping[str, Any]
 Payload = Reply | list[Reply]
 Writer = Callable[[Payload], Any]
+ToolMode = Literal["native", "code"]
+ResourceMode = Literal["native", "tool", "code"]
+PromptMode = Literal["native", "resource", "tool", "code"]
+ExtensionMode = Literal["native", "core"]
 
 
 class StdioRequest:
@@ -48,24 +59,16 @@ class StdioRequest:
         self,
         app_state: dict[Any, Any] | None = None,
         *,
-        tools: Literal["native", "code"] | None = None,
-        resources: Literal["native", "tool", "code"] | None = None,
-        prompts: Literal["native", "resource", "tool", "code"] | None = None,
-        extensions: Literal["native", "core"] | None = None,
+        tools: ToolMode | Set[ToolMode] | None = None,
+        resources: ResourceMode | Set[ResourceMode] | None = None,
+        prompts: PromptMode | Set[PromptMode] | None = None,
+        extensions: ExtensionMode | Set[ExtensionMode] | None = None,
     ) -> None:
-        if tools is not None and tools not in TOOL_MODES:
-            raise ValueError("tools must be native or code")
-        self.tool_modes = frozenset({tools}) if tools else TOOL_MODES
-        if resources not in (None, "native", "tool", "code"):
-            raise ValueError("resources must be native, tool or code")
-        if prompts not in (None, "native", "resource", "tool", "code"):
-            raise ValueError("prompts must be native, resource, tool or code")
         self.app: dict[Any, Any] = app_state if app_state is not None else {}
-        self.resource_modes = frozenset({resources or "native"})
-        if extensions not in (None, "native", "core"):
-            raise ValueError("extensions must be native or core")
-        self.prompt_modes = frozenset({prompts or "native"})
-        self.extensions = extensions
+        self.tool_modes = select_tools(tools)
+        self.resource_modes = select_resources(resources)
+        self.prompt_modes = select_prompts(prompts)
+        self.extensions = select_extensions(extensions)
 
 
 async def serve_stdio(
@@ -74,24 +77,31 @@ async def serve_stdio(
     write: Writer,
     *,
     adapters: AdapterSet | None = None,
+    mcp: str | None = None,
     batch_concurrency: int = 4,
     app_state: dict[Any, Any] | None = None,
-    tools: Literal["native", "code"] | None = None,
-    resources: Literal["native", "tool", "code"] | None = None,
-    prompts: Literal["native", "resource", "tool", "code"] | None = None,
-    extensions: Literal["native", "core"] | None = None,
+    tools: ToolMode | Set[ToolMode] | None = None,
+    resources: ResourceMode | Set[ResourceMode] | None = None,
+    prompts: PromptMode | Set[PromptMode] | None = None,
+    extensions: ExtensionMode | Set[ExtensionMode] | None = None,
 ) -> None:
     """Serve an injectable reader/writer pair, without requiring process stdin/stdout."""
     check_batch_concurrency(batch_concurrency)
     adapters = adapters or AdapterSet.default()
-    dispatcher = Dispatcher(registry)
-    if "code" in (tools, resources, prompts) and (registry.code_mode is None or tools == "native"):
-        raise ValueError("The code interface requires CodeMode")
-    if "code" in (resources, prompts) and not registry.resource_tools:
-        raise ValueError("The code interface for resources and prompts requires resource_tools")
+    if mcp is not None and mcp not in adapters.by_version:
+        raise ValueError(f"Unsupported mcp revision {mcp!r}. Choose from {adapters.versions}")
+    query = {VERSION_QUERY_PARAM: mcp} if mcp is not None else None
     request = StdioRequest(
         app_state, tools=tools, resources=resources, prompts=prompts, extensions=extensions
     )
+    if tools and "code" in request.tool_modes and registry.code_mode is None:
+        raise ValueError("The code interface requires CodeMode")
+    if not registry.resource_tools and (
+        "code" in request.resource_modes or "code" in request.prompt_modes
+    ):
+        raise ValueError("The code interface for resources and prompts requires resource_tools")
+    check_options(registry, request)
+    dispatcher = Dispatcher(registry)
     adapter: Adapter | None = None
     active: dict[str | int, tuple[Exchange, asyncio.Task[Reply | None] | None]] = {}
     batches: set[asyncio.Task[None]] = set()
@@ -186,7 +196,7 @@ async def serve_stdio(
 
             if log.isEnabledFor(logging.DEBUG):
                 log.debug("<- %s", raw.decode("utf-8", "replace"))
-            pre = Preamble.of(raw, {})
+            pre = Preamble.of(raw, {}, query)
             if is_reply(pre.body):
                 await relay_reply(registry.hub, pre.body)
                 continue
@@ -210,8 +220,8 @@ async def serve_stdio(
             try:
                 selected = (
                     adapters.select(pre)
-                    if pre.method == "initialize"
-                    else adapter or adapters.select(pre)
+                    if adapter is None or mcp is not None or pre.method == "initialize"
+                    else adapter
                 )
                 calls = selected.decode(pre, registry)
             except Rejected as e:
@@ -303,12 +313,13 @@ async def run_stdio(
     registry: Registry,
     *,
     adapters: AdapterSet | None = None,
+    mcp: str | None = None,
     batch_concurrency: int = 4,
     app_state: dict[Any, Any] | None = None,
-    tools: Literal["native", "code"] | None = None,
-    resources: Literal["native", "tool", "code"] | None = None,
-    prompts: Literal["native", "resource", "tool", "code"] | None = None,
-    extensions: Literal["native", "core"] | None = None,
+    tools: ToolMode | Set[ToolMode] | None = None,
+    resources: ResourceMode | Set[ResourceMode] | None = None,
+    prompts: PromptMode | Set[PromptMode] | None = None,
+    extensions: ExtensionMode | Set[ExtensionMode] | None = None,
 ) -> None:
     """Serve `registry` over real stdin/stdout until stdin closes."""
     reader = await stdin_reader()
@@ -317,6 +328,7 @@ async def run_stdio(
         reader,
         write_stdout,
         adapters=adapters,
+        mcp=mcp,
         batch_concurrency=batch_concurrency,
         app_state=app_state,
         tools=tools,
