@@ -14,15 +14,13 @@ uv run python -m benchmarks.schema_cost                  # one request, no socke
 
 ## Paged tools
 
-Run `uv run python -m benchmarks.pagination --calls 100`. Each call in
-the table is one complete traversal of four pages with 100 integers
-each. The rate is traversals per second. Latencies are milliseconds
-per traversal.
+Run `uv run python -m benchmarks.pagination --calls 100`. One
+[traversal](#paged-tools-over-http) reads four pages of 100 integers each.
 
 The benchmark compares `client.iter_tool()` with an SDK loop that passes
 `nextCursor` to the next `call_tool()`. Both clients use the revision
-that the SDK negotiates with each HTTP server. The table shows that
-revision. Each client checks all 400 values in order before timing
+that the SDK negotiates with each HTTP server. Each client checks
+all 400 values in order before timing
 and on each timed run. The benchmark reports the fastest of three
 rounds after two warmup traversals per row in each round.
 
@@ -102,6 +100,23 @@ rounds, and up to 32 calls in flight. Each table reports the fastest round
 per row and the latency percentiles from that round.
 
 ## Results
+
+### Paged tools over HTTP
+
+Both clients used MCP `2025-11-25` on both servers. This separate run
+used commit `0086cf7` on the same VM with kernel `7.3.8-arch1-1` and
+the package versions listed above. Each round measured 100 serial
+traversals of four `tools/call` requests each. The count includes 400
+timed calls per round across three rounds. It excludes the initial check
+and warmup. Multiply the rounded traversal rate by four to estimate
+calls per second. All times cover a complete traversal of 400 items.
+
+| Server | Client | Timed calls | Traversals/s | Approx. calls/s | Mean (ms) | p50 (ms) | p95 (ms) | p99 (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| aiohttp-tiny-mcp | `iter_tool()` | 1200 | 1030 | 4120 | 0.96 | 0.93 | 1.25 | 1.69 |
+| aiohttp-tiny-mcp | SDK `call_tool()` loop | 1200 | 270 | 1080 | 3.68 | 3.59 | 4.28 | 4.59 |
+| SDK stateless | `iter_tool()` | 1200 | 233 | 932 | 4.07 | 3.96 | 4.63 | 6.05 |
+| SDK stateless | SDK `call_tool()` loop | 1200 | 114 | 456 | 8.73 | 8.14 | 11.10 | 30.32 |
 
 ### Server, add (model result)
 
