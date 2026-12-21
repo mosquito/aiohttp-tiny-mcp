@@ -17,18 +17,12 @@ from aiohttp_tiny_mcp import (
     TaskHandle,
     TextContent,
 )
-from aiohttp_tiny_mcp.protocol.core import LOG_LEVELS, failure_text
+from aiohttp_tiny_mcp.protocol.core import LOG_LEVELS
 from aiohttp_tiny_mcp.protocol.models import CallToolParams, GetPromptParams, ReadResourceParams
 from aiohttp_tiny_mcp.server.resource_auth import resource_refusal, visible_resource
 from aiohttp_tiny_mcp.server.specs import ResourceSpec
-from aiohttp_tiny_mcp.server.task_records import WAIT_STEP, TaskNotFound
-from aiohttp_tiny_mcp.server.task_tools import (
-    TaskCancelled,
-    TaskFailed,
-    TaskGet,
-    TaskNotReady,
-    mcp_task_get,
-)
+from aiohttp_tiny_mcp.server.task_records import WAIT_STEP
+from aiohttp_tiny_mcp.server.task_tools import TaskCancel, TaskGet
 
 from .catalogue import Catalogue, attribute
 from .dispatch import Operations, PendingCall
@@ -42,19 +36,34 @@ TASKS_MODULE = """
 import asyncio
 import _jobs
 
+issued = {}
+
 class Job:
     def __init__(self, reference):
         self.reference = reference
         self.pending = None
 
+    def check(self):
+        if not isinstance(self.reference, str) or issued.get(self.reference) is not self:
+            raise RuntimeError("Job unavailable.")
+
     async def wait(self):
+        self.check()
         if self.pending is None:
             self.pending = asyncio.create_task(_jobs.wait(self.reference))
         return await self.pending
 
+    async def cancel(self):
+        self.check()
+        return await _jobs.cancel(self.reference)
+
 def unpack(pair):
     ref, value = pair
-    return Job(ref) if ref is not None else value
+    if ref is None:
+        return value
+    job = Job(ref)
+    issued[ref] = job
+    return job
 """
 
 
@@ -85,9 +94,13 @@ class Bindings:
         }
         self.tool_functions = {key: self.bind(key) for key in self.tools if attribute(key)}
         self.tool_functions["call"] = self.call
-        self.has_jobs = self.ops.forms.available and any(
-            tool.task or tool.task_optional for tool in self.tools.values()
-        )
+        self.job_tools = {
+            name
+            for name, tool in self.tools.items()
+            if self.ops.forms.available and (tool.task or tool.task_optional)
+        }
+        self.has_jobs = bool(self.job_tools)
+        self.can_cancel = self.ops.forms.native or "mcp_task_cancel" in self.tools
         self.jobs: dict[str, tuple[str, str]] = {}
 
     def count_call(self) -> None:
@@ -161,6 +174,8 @@ class Bindings:
             nonlocal ref
             result = await self.ops.invoke(params, previous)
             if isinstance(params, CallToolParams) and isinstance(result, TaskHandle):
+                if params.name not in self.job_tools:
+                    raise RuntimeError("Job unavailable.")
                 ref = secrets.token_urlsafe(16)
                 self.jobs[ref] = (params.name, result.task_id)
                 return None
@@ -173,27 +188,29 @@ class Bindings:
 
     def task_id(self, ref: str) -> str:
         job = self.jobs.get(ref) if isinstance(ref, str) else None
-        if job is None or job[0] not in self.tools or not self.has_jobs:
+        if job is None or job[0] not in self.job_tools:
             raise RuntimeError("Job unavailable.")
         return job[1]
 
     async def wait(self, ref: str) -> Any:
         async def read() -> Any:
             args = TaskGet(task_id=self.task_id(ref), wait=WAIT_STEP)
-            try:
-                return tool_value(await mcp_task_get(args, self.ops.parent))
-            except TaskNotReady:
-                return None
-            except TaskNotFound:
-                raise RuntimeError("Job unavailable.") from None
-            except (TaskFailed, TaskCancelled) as exc:
-                raise RuntimeError(failure_text(exc)) from None
+            result = await self.ops.invoke(args)
+            return None if isinstance(result, TaskHandle) else tool_value(result)
 
         # Release the slot between reads so a queued call can cancel the job.
         self.count_call()
         while (value := await self.run(ref, read, resuming=True)) is None:
             pass
         return value
+
+    async def cancel(self, ref: str) -> str:
+        async def cancel() -> str:
+            if not self.can_cancel:
+                raise RuntimeError("Job cancellation unavailable.")
+            return tool_value(await self.ops.invoke(TaskCancel(task_id=self.task_id(ref))))
+
+        return await self.run(ref, cancel)
 
     def bind(self, name: str) -> Callable[..., Awaitable[Any]]:
         async def call(*args: Any, **kwargs: Any) -> Any:
@@ -287,7 +304,11 @@ class Bindings:
     def modules(self) -> dict[str, monty.ExternalModule]:
         return {
             "_tools": monty.ExternalModule(self.tool_functions),
-            **({"_jobs": monty.ExternalModule({"wait": self.wait})} if self.has_jobs else {}),
+            **(
+                {"_jobs": monty.ExternalModule({"wait": self.wait, "cancel": self.cancel})}
+                if self.has_jobs
+                else {}
+            ),
             "resources": monty.ExternalModule({"read": self.read}),
             "prompts": monty.ExternalModule({"get": self.get}),
             "sandbox": monty.ExternalModule(

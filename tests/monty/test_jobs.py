@@ -7,6 +7,8 @@ from aiohttp_tiny_mcp import (
     CallToolResult,
     Client,
     Exchange,
+    Failure,
+    FailureKind,
     MemorySessionStore,
     NeedInput,
     Principal,
@@ -82,6 +84,132 @@ now = await tools.draft(name="now")
             {"name": "second"},
         ]
     assert started == ["first", "second"]
+
+
+def queue(registry, ids):
+    @registry.tool
+    async def start(args: Item, ex: Exchange) -> TaskHandle[str]:
+        if args.name == "owner":
+            ex.principal = Principal(subject="other")
+        if args.name == "namespace":
+            namespace.set("other")
+        handle = await ex.create_task_handle()
+        ids.append(handle.task_id)
+        return handle
+
+
+async def test_cancel_one_job_while_waiting():
+    registry = Registry("test", "1", extensions=[Tasks(tools=False), CodeMode(concurrency=1)])
+    ids = []
+    queue(registry, ids)
+    code = """
+import asyncio, tools
+first = await tools.start()
+second = await tools.start()
+async def wait():
+    try:
+        await first.wait()
+    except ToolError as exc:
+        return str(exc)
+message, cancelled = await asyncio.gather(wait(), first.cancel())
+[message, cancelled, await first.cancel()]
+"""
+    async with (
+        serving(registry) as url,
+        Client(url, pick("2026-07-28"), extensions={TASKS_EXTENSION: {}}) as client,
+    ):
+        reply = await client.call_tool("code_mode", {"code": code})
+        assert isinstance(reply, CallToolResult)
+        message, first, again = reply.structured_content
+        assert "was cancelled" in message and first == again
+        states = [await client.request_method("tasks/get", {"taskId": key}) for key in ids]
+        assert [state["status"] for state in states] == ["cancelled", "working"]
+
+
+@pytest.mark.parametrize(
+    "case", ["filter", "middleware", "owner", "namespace", "altered", "fake", "copy", "raw"]
+)
+async def test_unauthorized_cancellation(run_code, case):
+    async def guard(ex, handler):
+        if case == "middleware" and ex.call.target == "mcp_task_cancel":
+            return Failure(FailureKind.ACCESS_DENIED, "Not permitted.")
+        return await handler(ex)
+
+    mode = CodeMode(tools={"start", "mcp_task_get"} if case == "filter" else None)
+    registry = Registry("test", "1", extensions=[Tasks(), mode], middlewares=[guard])
+    ids = []
+    queue(registry, ids)
+    other = await registry.tasks.open()
+    code = f"""
+import tools
+from tasks import Job
+job = await tools.start(name={case!r})
+if {case!r} == "altered":
+    second = await tools.start()
+    job.reference = second.reference
+if {case!r} == "fake":
+    job = Job({other.id!r})
+if {case!r} == "copy":
+    job = Job(job.reference)
+try:
+    if {case!r} == "raw":
+        import _jobs
+        await _jobs.cancel({other.id!r})
+    else:
+        await job.cancel()
+except ToolError as exc:
+    message = str(exc)
+message
+"""
+    message = await run_code(registry, code)
+    assert message in {"Job unavailable.", "Job cancellation unavailable.", "Not permitted."}
+    for key in [other.id, *ids]:
+        record = await registry.tasks.find(key)
+        assert record is not None and record.status == TaskStatus.WORKING
+
+
+async def test_cancel_on_another_node_after_input():
+    ids = []
+    store = MemorySessionStore()
+
+    def node():
+        registry = Registry("test", "1", session_store=store, extensions=[Tasks(), CodeMode()])
+        queue(registry, ids)
+
+        @registry.tool
+        async def confirm(args: Item, ex: Exchange):
+            if not ex.answered("ok"):
+                raise NeedInput({"ok": elicit("Cancel?")})
+            return ex.answers["ok"]["yes"]
+
+        return registry
+
+    code = """
+import tools
+first = await tools.start()
+second = await tools.start()
+if await tools.confirm():
+    await first.cancel()
+    await second.cancel()
+await second.wait()
+"""
+    original = node()
+    async with over_http(original) as client:
+        question = await client.call_tool("code_mode", {"code": code})
+    assert isinstance(question, dict)
+    (key,) = question["inputRequests"]
+    assert await original.tasks.set_result(ids[1], "complete")
+    async with over_http(node()) as client:
+        result = await client.call_tool(
+            "code_mode",
+            {"code": code},
+            request_state=question["requestState"],
+            input_responses={key: elicit_accept({"yes": True})},
+        )
+    assert isinstance(result, CallToolResult) and result.structured_content == "complete"
+    assert len(ids) == 2
+    assert not await original.tasks.set_result(ids[0], "late")
+    assert (await original.tasks.read(ids[0])).status == TaskStatus.CANCELLED
 
 
 @pytest.mark.parametrize("helpers", [True, False])
@@ -192,12 +320,7 @@ async def test_wait_across_store_reads(run_code):
 async def test_exit_leaves_the_task_running(timeout, transport):
     registry = Registry("test", "1", extensions=[Tasks(), CodeMode(timeout=1)])
     ids = []
-
-    @registry.tool
-    async def start(args: Item, ex: Exchange) -> TaskHandle[str]:
-        handle = await ex.create_task_handle()
-        ids.append(handle.task_id)
-        return handle
+    queue(registry, ids)
 
     code = "import tools\njob = await tools.start()\n" + ("await job.wait()" if timeout else "42")
     async with transport(registry) as client:

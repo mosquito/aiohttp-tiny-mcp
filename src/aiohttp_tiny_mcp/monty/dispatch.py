@@ -9,6 +9,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from aiohttp_tiny_mcp import (
+    CallToolResult,
     Exchange,
     Failure,
     FailureKind,
@@ -16,14 +17,31 @@ from aiohttp_tiny_mcp import (
     NeedsInput,
     Operation,
     Outcome,
+    Value,
 )
-from aiohttp_tiny_mcp.protocol.core import AnswerAction, Call, InputRequest, Rejected
-from aiohttp_tiny_mcp.protocol.models import CallToolParams, GetPromptParams, ReadResourceParams
+from aiohttp_tiny_mcp.protocol.core import AnswerAction, Call, InputRequest, Rejected, failure_text
+from aiohttp_tiny_mcp.protocol.models import (
+    CallToolParams,
+    GetPromptParams,
+    Params,
+    ReadResourceParams,
+)
 from aiohttp_tiny_mcp.server.dispatcher import Dispatcher, refusal
 from aiohttp_tiny_mcp.server.extension_tools import extension_tools
 from aiohttp_tiny_mcp.server.resource_tools import prompt_modes, resource_modes, tool_modes
 from aiohttp_tiny_mcp.server.specs import ToolSpec
-from aiohttp_tiny_mcp.server.task_tools import NO_TASKS, task_forms
+from aiohttp_tiny_mcp.server.task_records import TaskNotFound
+from aiohttp_tiny_mcp.server.task_tools import (
+    NO_TASKS,
+    TaskCancel,
+    TaskCancelled,
+    TaskFailed,
+    TaskGet,
+    TaskNotReady,
+    mcp_task_cancel,
+    mcp_task_get,
+    task_forms,
+)
 
 DIRECT = "This operation needs input. Call it directly outside code_mode."
 
@@ -46,6 +64,8 @@ class PendingCall(BaseModel):
 
 
 class ChildExchange(Exchange):
+    job: TaskGet | TaskCancel | None = None
+
     async def push(
         self, key: str, request: InputRequest, *, timeout: float | None = None
     ) -> Mapping[str, Any]:
@@ -75,6 +95,10 @@ class Operations(Dispatcher):
     async def serve(self, ex: Exchange) -> Outcome:
         # Use the normal handlers without the transport's input and resume steps.
         try:
+            if isinstance(ex, ChildExchange) and ex.job is not None:
+                if isinstance(ex.job, TaskCancel):
+                    return Value(result=CallToolResult.of(await mcp_task_cancel(ex.job, ex)))
+                return Value(result=await mcp_task_get(ex.job, ex))
             if ex.call.operation is Operation.CALL_TOOL:
                 if ex.call.target not in self.tools():
                     return Failure(FailureKind.UNKNOWN_TARGET, "Tool unavailable.")
@@ -88,19 +112,39 @@ class Operations(Dispatcher):
             return NeedsInput(exc.requests, exc.state)
         except Rejected as exc:
             return exc.failure
+        except TaskNotReady as exc:
+            return Value(result=exc.record.handle())
+        except TaskNotFound:
+            return Failure(FailureKind.UNKNOWN_TARGET, "Job unavailable.")
+        except (TaskFailed, TaskCancelled) as exc:
+            return Failure(FailureKind.INTERNAL, failure_text(exc))
 
     async def invoke(
         self,
-        params: CallToolParams | ReadResourceParams | GetPromptParams,
+        request: CallToolParams | ReadResourceParams | GetPromptParams | TaskGet | TaskCancel,
         previous: PendingCall | None = None,
     ) -> BaseModel:
         parent = self.parent
         if parent.cancelled.is_set():
             raise asyncio.CancelledError
-        if isinstance(params, ReadResourceParams):
+        job = None
+        if isinstance(request, TaskGet | TaskCancel):
+            job = request
+            action = "get" if isinstance(job, TaskGet) else "cancel"
+            if self.forms.native:
+                operation = Operation.EXTENSION
+                target, arguments = f"tasks/{action}", {"taskId": job.task_id}
+                params = Params.model_validate(arguments)
+            else:
+                operation = Operation.CALL_TOOL
+                target, arguments = f"mcp_task_{action}", job.model_dump()
+                params = CallToolParams(name=target, arguments=arguments)
+        elif isinstance(request, ReadResourceParams):
+            params = request
             operation = Operation.READ_RESOURCE
             target, arguments = params.uri, {}
         else:
+            params = request
             operation = (
                 Operation.CALL_TOOL if isinstance(params, CallToolParams) else Operation.GET_PROMPT
             )
@@ -120,12 +164,15 @@ class Operations(Dispatcher):
             state=previous.state if previous else None,
         )
         child = ChildExchange(self.registry, parent.request, parent.adapter, call, parent.session)
+        child.job = job
         child.principal = parent.principal
         child.cancelled = parent.cancelled
         child.send = parent.send
         child.sse = parent.sse
         outcome = await self.run(child)
         if isinstance(outcome, NeedsInput):
+            if job is not None:
+                raise RuntimeError("Job unavailable.")
             asked = NeedInput(outcome.requests)
             if (
                 parent.call.target == "code_mode"
