@@ -211,6 +211,37 @@ async def batch_server(registry, **options):
         await server
 
 
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, "2", None])
+async def test_invalid_batch_concurrency(registry, value):
+    with pytest.raises(ValueError, match="batch_concurrency"):
+        await serve_stdio(registry, feed(), lambda reply: None, batch_concurrency=value)
+
+
+@pytest.mark.parametrize(("options", "expected"), [({}, 4), ({"batch_concurrency": 1}, 1)])
+async def test_batch_concurrency(options, expected):
+    registry = Registry("test", "1")
+    active = peak = 0
+
+    @registry.tool
+    async def work(args: Nothing):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0)
+        active -= 1
+        return "done"
+
+    async with batch_server(registry, **options) as (send, output):
+        send(
+            [
+                {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "work"}}
+                for i in range(2, 8)
+            ]
+        )
+        assert [reply["id"] for reply in await output.get()] == list(range(2, 8))
+        assert peak == expected
+
+
 async def test_batch_line_has_one_response_array(registry):
     ping = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
     ready = {"jsonrpc": "2.0", "method": "notifications/initialized"}

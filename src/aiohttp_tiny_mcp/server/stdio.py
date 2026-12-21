@@ -27,7 +27,7 @@ from aiohttp_tiny_mcp.protocol.core import (
 from aiohttp_tiny_mcp.protocol.models import serialized
 from aiohttp_tiny_mcp.protocol.selection import AdapterSet
 
-from .batch import run_batch
+from .batch import check_batch_concurrency, run_batch
 from .dispatcher import Dispatcher
 from .exchange import Exchange, is_reply, relay_reply
 from .registry import Registry
@@ -74,6 +74,7 @@ async def serve_stdio(
     write: Writer,
     *,
     adapters: AdapterSet | None = None,
+    batch_concurrency: int = 4,
     app_state: dict[Any, Any] | None = None,
     tools: Literal["native", "code"] | None = None,
     resources: Literal["native", "tool", "code"] | None = None,
@@ -81,6 +82,7 @@ async def serve_stdio(
     extensions: Literal["native", "core"] | None = None,
 ) -> None:
     """Serve an injectable reader/writer pair, without requiring process stdin/stdout."""
+    check_batch_concurrency(batch_concurrency)
     adapters = adapters or AdapterSet.default()
     dispatcher = Dispatcher(registry)
     if "code" in (tools, resources, prompts) and (registry.code_mode is None or tools == "native"):
@@ -135,7 +137,7 @@ async def serve_stdio(
             finally:
                 active.pop(item.id, None)
 
-        results = await run_batch(calls, dispatch, 4)
+        results = await run_batch(calls, dispatch, batch_concurrency)
         replies = [reply for reply in results if reply is not None]
         if replies:
             send(selected.version, replies)
@@ -285,6 +287,7 @@ async def run_stdio(
     registry: Registry,
     *,
     adapters: AdapterSet | None = None,
+    batch_concurrency: int = 4,
     app_state: dict[Any, Any] | None = None,
     tools: Literal["native", "code"] | None = None,
     resources: Literal["native", "tool", "code"] | None = None,
@@ -298,6 +301,7 @@ async def run_stdio(
         reader,
         write_stdout,
         adapters=adapters,
+        batch_concurrency=batch_concurrency,
         app_state=app_state,
         tools=tools,
         resources=resources,

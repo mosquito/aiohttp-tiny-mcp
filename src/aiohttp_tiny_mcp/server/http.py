@@ -46,7 +46,7 @@ from aiohttp_tiny_mcp.storage.sessions import (
 from aiohttp_tiny_mcp.transport.metadata import metadata_route
 from aiohttp_tiny_mcp.transport.sse import SSEResponse
 
-from .batch import run_batch
+from .batch import check_batch_concurrency, run_batch
 from .dispatcher import Dispatcher
 from .exchange import Exchange, is_reply, relay_reply
 from .registry import Registry
@@ -107,8 +107,7 @@ class Endpoint:
         compress: bool = True,
         batch_concurrency: int = 4,
     ) -> None:
-        if type(batch_concurrency) is not int or batch_concurrency < 1:
-            raise ValueError("batch_concurrency must be a positive integer")
+        check_batch_concurrency(batch_concurrency)
         self.registry = registry
         self.adapters = adapters or AdapterSet.default()
         self.dispatcher = Dispatcher(registry)
