@@ -93,7 +93,7 @@ async def serve_stdio(
         app_state, tools=tools, resources=resources, prompts=prompts, extensions=extensions
     )
     adapter: Adapter | None = None
-    active: dict[str | int, tuple[Exchange, asyncio.Task[Reply | None]]] = {}
+    active: dict[str | int, tuple[Exchange, asyncio.Task[Reply | None] | None]] = {}
     batches: set[asyncio.Task[None]] = set()
     closing = False
     declared: dict[str, Any] = {}
@@ -116,28 +116,42 @@ async def serve_stdio(
         ex.send = emit
 
     async def batch(selected: Adapter, calls: Sequence[Call | DecodeFailure]) -> None:
-        async def dispatch(item: Call | DecodeFailure) -> Reply | None:
+        def prepare(item: Call | DecodeFailure) -> Exchange | DecodeFailure:
             if isinstance(item, DecodeFailure):
-                return selected.encode_failure(item.id, item.failure) if item.must_respond else None
-            ex = Exchange(registry, request, selected, item)
-            ex.keep_log_level = keep_log_level
-            if item.id is None:
-                return await execute(ex, collect=True)
+                return item
             if item.id in active:
                 failure = Failure(FailureKind.MALFORMED, "request id is already in flight")
-                return selected.encode_failure(item.id, failure)
-            task = asyncio.create_task(execute(ex, collect=True))
-            active[item.id] = (ex, task)
+                return DecodeFailure(item.id, failure)
+            ex = Exchange(registry, request, selected, item)
+            ex.keep_log_level = keep_log_level
+            if item.id is not None:
+                active[item.id] = (ex, None)
+            return ex
+
+        async def dispatch(item: Exchange | DecodeFailure) -> Reply | None:
+            if isinstance(item, DecodeFailure):
+                return selected.encode_failure(item.id, item.failure) if item.must_respond else None
+            if item.call.is_notification:
+                return await execute(item, collect=True)
+            if item.cancelled.is_set():
+                return None
+            task = asyncio.create_task(execute(item, collect=True))
+            active[item.id] = (item, task)
             try:
                 return await task
             except asyncio.CancelledError:
-                if closing or not ex.cancelled.is_set():
+                if closing or not item.cancelled.is_set():
                     raise
                 return None
-            finally:
-                active.pop(item.id, None)
 
-        results = await run_batch(calls, dispatch, batch_concurrency)
+        # Reserve all ids so the client can cancel a queued request.
+        items = [prepare(call) for call in calls]
+        try:
+            results = await run_batch(items, dispatch, batch_concurrency)
+        finally:
+            for item in items:
+                if isinstance(item, Exchange) and not item.call.is_notification:
+                    active.pop(item.id, None)
         replies = [reply for reply in results if reply is not None]
         if replies:
             send(selected.version, replies)
@@ -188,7 +202,8 @@ async def serve_stdio(
                 if type(request_id) in (str, int) and request_id in active:
                     exchange, task = active[request_id]
                     exchange.cancel()
-                    task.cancel()
+                    if task is not None:
+                        task.cancel()
                 await asyncio.sleep(0)
                 continue
 
@@ -256,7 +271,8 @@ async def serve_stdio(
         tasks = []
         for exchange, task in list(active.values()):
             exchange.cancel()
-            tasks.append(task)
+            if task is not None:
+                tasks.append(task)
         with suppress(Exception):
             await stop(*tasks, *batches)
         with suppress(Exception):

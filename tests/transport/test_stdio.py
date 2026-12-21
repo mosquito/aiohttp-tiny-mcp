@@ -286,6 +286,39 @@ async def test_cancelling_a_batch_item_keeps_sibling_replies(method, params):
         assert [reply["id"] for reply in await output.get()] == [3]
 
 
+async def test_cancel_a_queued_batch_request():
+    registry = Registry("test", "1")
+    started = asyncio.Event()
+    calls = []
+
+    @registry.tool
+    async def work(args: Nothing, ex: Exchange):
+        calls.append(ex.id)
+        started.set()
+        if ex.id == 2:
+            await asyncio.Event().wait()
+        return "done"
+
+    async with batch_server(registry, batch_concurrency=1) as (send, output):
+        send(
+            [
+                {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "work"}}
+                for i in (2, 3, 4)
+            ]
+        )
+        await started.wait()
+        for request_id in (3, 2):
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "notifications/cancelled",
+                    "params": {"requestId": request_id},
+                }
+            )
+        assert [reply["id"] for reply in await output.get()] == [4]
+        assert calls == [2, 4]
+
+
 async def test_adapter_is_selected_once_per_session(registry):
     """Legacy stdio keeps the initially selected adapter."""
     adapters = CountingAdapterSet.default()
