@@ -119,7 +119,9 @@ jobs. `await job.cancel()` requests cancellation, if permitted.
 `sandbox.budget()` gives the configured limits. By default, the sandbox has no direct
 access to host files, environment variables, processes or the network.
 You cannot call `code_mode` from a program. Positive sleep durations are
-disabled. The timeout includes queue time and host calls.
+disabled. The timeout includes queue time and host calls. Code that runs
+longer than `max_turn_duration_secs` without a call stops, so read large data
+page by page.
 
 Each call to `sandbox`, a tool, `resources`, `prompts` or an application
 function counts toward `max_calls`. Each page read, the first wait for a job

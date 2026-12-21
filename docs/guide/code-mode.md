@@ -814,6 +814,7 @@ Call `sandbox.budget()` to inspect configured limits. Set these options on `Code
 | `max_suspensions` | Automatic | Host calls, future resolutions and other Monty events per program |
 | `concurrency` | 8 | Concurrent calls in a program |
 | `timeout` | 60 s | Time in the worker queue, the program and host calls. The timer stops for user input. |
+| `turn_timeout` | 0.5 s | Computation between two host calls. Host calls and user input do not count. |
 | `memory_limit` | 64 MiB | Interpreter allocations |
 | `max_code_bytes` | 64 KiB | UTF-8 source |
 | `max_argument_bytes` | 256 KiB | JSON arguments per call |
@@ -832,6 +833,15 @@ before it reaches `max_calls`. Use `sandbox.budget()` to see the effective limit
 
 Loops over local data use time but do not count toward `max_calls`. Read
 records in batches and process their fields in the program when possible.
+
+`turn_timeout` stops a program that computes without a host call for too
+long, for example `while True: pass`. Without it, such a program holds a
+worker until `timeout`. Each tool call, page read or other host call starts
+the count again. In 0.5 s, a program can run a double `for` loop over about
+1,000 records of a page that compares two fields of each pair. A value larger
+than `timeout` has the effect of `timeout`. The limit applies to each program,
+so it is the same on one server process, on several processes and on several
+hosts.
 
 With the built-in pool, each authenticated identity can use up to
 `max(1, max_processes - 1)` workers at a time. A second caller can use the

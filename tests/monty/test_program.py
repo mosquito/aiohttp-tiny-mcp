@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -132,3 +133,38 @@ async def test_errors_and_recovery():
             assert "Traceback" not in error
         result = await client.call_tool("code_mode", {"code": "6*7"})
         assert result.structured_content == 42
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "while True:\n    pass\n",
+        "try:\n    while True:\n        pass\nexcept BaseException:\n    'caught'\n",
+    ],
+)
+async def test_turn_timeout_stops_a_loop(code):
+    registry = Registry("test", "1", extensions=[CodeMode(timeout=30, turn_timeout=0.2)])
+    async with connect(registry) as client:
+        start = asyncio.get_running_loop().time()
+        result = await client.call_tool("code_mode", {"code": code})
+    assert result.is_error
+    assert "timed out" in result.content[0].text
+    assert asyncio.get_running_loop().time() - start < 10
+
+
+async def test_turn_timeout_excludes_host_calls():
+    registry = Registry("test", "1", extensions=[CodeMode(turn_timeout=0.2)])
+
+    class Empty(BaseModel):
+        pass
+
+    @registry.tool
+    async def slow(args: Empty) -> int:
+        await asyncio.sleep(0.1)
+        return 1
+
+    async with connect(registry) as client:
+        result = await client.call_tool(
+            "code_mode", {"code": "import tools\nsum([await tools.slow() for _ in range(5)])"}
+        )
+    assert result.structured_content == 5
