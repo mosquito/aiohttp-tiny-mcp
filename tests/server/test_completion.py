@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from pydantic import BaseModel
@@ -64,7 +65,7 @@ async def test_sampling_tools(version, transport, enabled):
     ) as client:
         if enabled and version in {"2025-11-25", "2026-07-28"}:
             result = await client.call_tool("plan", {"about": "item"})
-            assert result.structured_content == ["Read.", "a", "read", {"id": 1}]
+            assert json.loads(result.content[0].text) == ["Read.", "a", "read", {"id": 1}]
             (params,) = seen
             assert params["tools"][0]["inputSchema"]["type"] == "object"
             assert params["toolChoice"] == {"mode": "required"}
