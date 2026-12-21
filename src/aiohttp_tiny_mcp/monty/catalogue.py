@@ -265,7 +265,7 @@ class Catalogue:
             return call
 
         functions = {
-            "budget": self.bindings.mode.limits.budget,
+            "budget": self.bindings.budget,
             "guide": lambda: self.bindings.mode.GUIDE,
             "modules": lambda: self.names("modules"),
             "tools": lambda: self.names("tools"),

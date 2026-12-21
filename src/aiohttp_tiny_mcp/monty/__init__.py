@@ -4,26 +4,27 @@ from __future__ import annotations
 
 from collections.abc import Callable, Set
 from typing import Any, ClassVar, TypeVar
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, PositiveFloat, PositiveInt
 
 from aiohttp_tiny_mcp import CallToolResult, Exchange, Extension, Hint, Registry, Text, TextContent
 
 from .bindings import Bindings
-from .execution import Checkpoint, execute, restore, suspend
+from .execution import Execute, restore
 from .functions import RESERVED, Function, Modules, check_name
 from .guide import DEFAULT_GUIDE
 from .resources import publish
 from .runtime import TIMEOUT, Runtime, bounded_json, error_message, monty
 
-__all__ = ["CodeMode"]
+__all__ = ["CodeMode", "Execute"]
 
 F = TypeVar("F", bound=Callable[..., Any])
 
 
 class Limits(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True, allow_inf_nan=False)
-    max_processes: PositiveInt
+    max_processes: PositiveInt | None
     max_calls: PositiveInt
     max_suspensions: PositiveInt | None
     concurrency: PositiveInt
@@ -45,7 +46,7 @@ class Limits(BaseModel):
         }
 
     def budget(self) -> dict[str, int | float]:
-        limits = self.model_dump()
+        limits = self.model_dump(exclude_none=True)
         limits.update(self.interpreter())
         del limits["max_memory"]
         return limits
@@ -69,6 +70,10 @@ class CodeMode(Extension):
     Omit a filter to include all permitted entries. Use an empty set to exclude all.
     Resource filters contain registered URIs or URI templates.
 
+    Supply an open pool to share it. Set pool_owner=True with a new pool
+    to let the registry start and close it. Omit pool to use the default
+    pool. Only the default pool accepts max_processes.
+
     The memory limit counts interpreter allocations. It does not bound process
     memory or a host callback. One long operation can finish after the timer.
     A timeout does not undo changes or stop a synchronous host function.
@@ -83,7 +88,9 @@ class CodeMode(Extension):
         resources: Set[str] | None = None,
         prompts: Set[str] | None = None,
         modules: Modules | None = None,
-        max_processes: int = 32,
+        pool: monty.AsyncMonty | None = None,
+        pool_owner: bool = False,
+        max_processes: int | None = None,
         max_calls: int = 32,
         max_suspensions: int | None = None,
         concurrency: int = 8,
@@ -95,6 +102,14 @@ class CodeMode(Extension):
         max_output_bytes: int = 256 * 1024,
     ) -> None:
         super().__init__("aiohttp-tiny-mcp/code-mode")
+        if not isinstance(pool_owner, bool):
+            raise TypeError("Use a boolean for pool_owner.")
+        if pool is not None and max_processes is not None:
+            raise ValueError("Set either pool or max_processes.")
+        if pool is None and max_processes is None:
+            max_processes = 32
+        self.pool = pool
+        self.pool_owner = pool is None or pool_owner
         publish(self)
         self.tool_names = selected(tools)
         self.resource_uris = selected(resources)
@@ -141,7 +156,17 @@ class CodeMode(Extension):
             self.limits.timeout,
             frozenset(self.resources),
             registry.request_state,
+            pool=self.pool,
+            pool_owner=self.pool_owner,
         )
+
+    async def run(self, ex: Exchange, program_id: str, execute: Execute) -> Any:
+        """Run one part of a program. The program ID stays the same after input.
+
+        Override this method to supply a file system. Return the result of
+        await execute(...). Let NeedInput propagate when the program pauses.
+        """
+        return await execute()
 
     async def code_mode(self, args: Program, ex: Exchange) -> CallToolResult:
         """Combine MCP calls in Python. End with a JSON value.
@@ -151,17 +176,15 @@ class CodeMode(Extension):
         sandbox.describe(name) and sandbox.budget(). Import tools, resources or
         prompts and await calls. A timeout does not undo writes.
         """
-        runtime = ex.registry.code_mode
-        assert runtime is not None
         limits = self.limits
         if len(args.code.encode()) > limits.max_code_bytes:
             return CallToolResult.failure(f"Code exceeds {limits.max_code_bytes} bytes.")
         bindings = Bindings(self, ex)
         try:
             checkpoint = await restore(ex, bindings)
-            value = await execute(runtime, bindings, args.code, checkpoint, bindings.resume)
-            if isinstance(value, Checkpoint):
-                raise await suspend(ex, bindings, value)
+            program_id = checkpoint.program_id if checkpoint else uuid4().hex
+            execute = Execute(bindings, args.code, program_id, checkpoint)
+            value = await self.run(ex, program_id, execute)
         except TimeoutError:
             return CallToolResult.failure(TIMEOUT)
         except (monty.MontyRuntimeError, monty.MontySyntaxError, ValueError) as exc:

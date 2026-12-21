@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
@@ -74,6 +75,9 @@ def tool_value(result: BaseModel) -> Any:
 class Bindings:
     def __init__(self, mode: CodeMode, parent: Exchange) -> None:
         self.mode = mode
+        self.pool: monty.AsyncMonty | None = None
+        self.os: monty.OsHandler | None = None
+        self.cwd = PurePosixPath("/")
         self.ops = Operations(parent, mode.tool_names)
         self.remaining = mode.limits.max_calls
         self.slots = asyncio.Semaphore(mode.limits.concurrency)
@@ -81,6 +85,12 @@ class Bindings:
         self.tool_functions = {key: self.bind(key) for key in self.tools if attribute(key)}
         self.tool_functions["call"] = self.call
         self.has_jobs = bool(self.ops.job_tools)
+
+    def budget(self) -> dict[str, int | float]:
+        limits = self.mode.limits.budget()
+        if self.pool is not None:
+            limits.pop("max_processes", None)
+        return limits
 
     def count_call(self) -> None:
         if not self.remaining:
@@ -268,17 +278,26 @@ class Bindings:
             raise RuntimeError("Invalid log level.")
         await self.run([level, data], lambda: self.ops.parent.log(level, data))
 
-    def handle_os(self, *, name: str, args: tuple[Any, ...], **kwargs: Any) -> Any:
+    def handle_os(self, *, name: monty.OsFunction, args: tuple[Any, ...], **kwargs: Any) -> Any:
         if name in ("time.sleep", "asyncio.sleep"):
             if args[0] > 0:
                 raise ValueError("Positive sleep durations are disabled.")
             return None
-        if name != "Path.read_text":
-            return monty.NOT_HANDLED
-        if self.has_jobs and str(args[0]) == "/tasks.py":
-            return TASKS_MODULE
-        if str(args[0]) != "/tools.py":
-            return monty.NOT_HANDLED
+        if name == "Path.read_text":
+            if args[0] == self.cwd / "tools.py":
+                return self.tools_module()
+            if self.has_jobs and args[0] == self.cwd / "tasks.py":
+                return TASKS_MODULE
+            # Monty checks for a package before it loads a module.
+            if args[0] == self.cwd / "tools/__init__.py" or (
+                self.has_jobs and args[0] == self.cwd / "tasks/__init__.py"
+            ):
+                return monty.NOT_HANDLED
+        if self.os is not None:
+            return self.os(name=name, args=args, **kwargs)
+        return monty.NOT_HANDLED
+
+    def tools_module(self) -> str:
         # Monty starts external calls immediately. A sandbox coroutine waits for await.
         unpack = (
             "    from tasks import unpack\n    return unpack(value)\n"

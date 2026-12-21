@@ -1,4 +1,4 @@
-"""Each registry owns its workers. Only idle workers pass between programs."""
+"""Use a fresh session from the configured pool for each program or continuation."""
 
 from __future__ import annotations
 
@@ -64,25 +64,41 @@ def bounded_json(value: Any, limit: int, label: str) -> str:
 
 class Runtime:
     def __init__(
-        self, max_processes: int, timeout: float, addresses: frozenset[str], states: RequestStates
+        self,
+        max_processes: int | None,
+        timeout: float,
+        addresses: frozenset[str],
+        states: RequestStates,
+        *,
+        pool: monty.AsyncMonty | None,
+        pool_owner: bool,
     ) -> None:
         self.states = SnapshotStates(states.store, min(states.ttl_seconds, 60))
         self.addresses = addresses
         self.max_processes = max_processes
         self.timeout = timeout
+        self.supplied_pool = pool
+        self.pool_owner = pool_owner
         self._pools: dict[asyncio.AbstractEventLoop, monty.AsyncMonty] = {}
         self._locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
         self.slots = WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str], asyncio.Semaphore]()
 
     async def pool(self) -> monty.AsyncMonty:
+        if not self.pool_owner:
+            assert self.supplied_pool is not None
+            return self.supplied_pool
         loop = asyncio.get_running_loop()
         async with self._locks.setdefault(loop, asyncio.Lock()):
             if loop not in self._pools:
-                pool = monty.AsyncMonty(
-                    max_processes=self.max_processes,
-                    checkout_timeout=self.timeout,
-                    request_timeout=self.timeout,
-                )
+                pool = self.supplied_pool
+                if pool is None:
+                    pool = monty.AsyncMonty(
+                        max_processes=self.max_processes,
+                        checkout_timeout=self.timeout,
+                        request_timeout=self.timeout,
+                    )
+                elif self._pools:
+                    raise ValueError("Use the supplied pool on one event loop.")
                 self._pools[loop] = await pool.__aenter__()
             return self._pools[loop]
 
@@ -90,6 +106,7 @@ class Runtime:
     async def session(
         self,
         *,
+        pool: monty.AsyncMonty | None = None,
         limits: monty.ResourceLimits | None = None,
         modules: dict[str, monty.ExternalModule] | None = None,
         identity: str | None = None,
@@ -103,13 +120,14 @@ class Runtime:
                 (asyncio.get_running_loop(), identity),
                 asyncio.Semaphore(max(1, self.max_processes - 1)),
             )
-            if identity is not None
+            if identity is not None and self.max_processes is not None and pool is None
             else nullcontext()
         )
         if deadline is None:
             deadline = asyncio.get_running_loop().time() + self.timeout
         async with asyncio.timeout_at(deadline), gate:
-            pool = await self.pool()
+            if pool is None:
+                pool = await self.pool()
             async with pool.checkout(
                 limits=limits, external_modules=modules, os_policy={"sleep": "call_host"}
             ) as session:

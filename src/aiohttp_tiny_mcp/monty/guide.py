@@ -76,7 +76,7 @@ To stop an unwanted job, use `await job.cancel()` if permitted.
 
 ## Limits and effects
 
-The program has no direct access to host files, environment variables,
+By default, the program has no direct access to host files, environment variables,
 processes or the network. Operations use your permissions. You cannot call
 `code_mode` from the program. Tools and application functions can change data.
 

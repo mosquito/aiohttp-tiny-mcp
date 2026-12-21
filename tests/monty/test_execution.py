@@ -27,6 +27,8 @@ async def test_transfer_between_workers():
     mode = CodeMode(max_calls=4, max_processes=1)
     registry = Registry("test", "1", extensions=[mode], middlewares=[capture])
     runtime = registry.code_mode
+    assert runtime is not None
+    program_id = "a" * 32
     code = """
 import tools
 x = await tools.write()
@@ -68,17 +70,18 @@ except ToolError as exc:
 
         # Each worker has a new process and new host functions.
         host = bindings()
-        checkpoint = await execute(runtime, host, code)
+        checkpoint = await execute(runtime, host, code, program_id=program_id)
         assert isinstance(checkpoint, Checkpoint)
         assert checkpoint.remaining == 2
         await runtime.aclose()
         restored = Checkpoint.model_validate_json(checkpoint.model_dump_json())
         host = bindings()
-        checkpoint = await execute(runtime, host, code, restored, resume)
+        checkpoint = await execute(runtime, host, code, restored, resume, program_id=program_id)
         assert checkpoint.seconds < restored.seconds
         assert checkpoint.remaining == 1
         await runtime.aclose()
-        assert await execute(runtime, bindings(), code, checkpoint, resume) == [
+        result = await execute(runtime, bindings(), code, checkpoint, resume, program_id=program_id)
+        assert result == [
             12,
             True,
             "Declined",
@@ -91,4 +94,4 @@ except ToolError as exc:
 
         checkpoint.seconds = 0.1
         with pytest.raises(TimeoutError):
-            await execute(runtime, bindings(), code, checkpoint, hold)
+            await execute(runtime, bindings(), code, checkpoint, hold, program_id=program_id)

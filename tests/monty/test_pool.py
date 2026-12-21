@@ -15,6 +15,79 @@ def server(**settings):
     return Registry("test", "1", extensions=[CodeMode(**settings)])
 
 
+def test_pool_settings():
+    pool = monty.AsyncMonty(max_processes=1)
+    with pytest.raises(TypeError, match="pool_owner"):
+        server(pool=pool, pool_owner="false")
+    with pytest.raises(ValueError, match="pool or max_processes"):
+        CodeMode(pool=pool, max_processes=32)
+    with pytest.raises(ValueError):
+        CodeMode(max_processes=0)
+    mode = CodeMode(pool=pool, timeout=5)
+    assert mode.limits.budget()["timeout"] == 5
+    assert "max_processes" not in mode.limits.budget()
+
+
+async def test_borrowed_pool():
+    async with monty.AsyncMonty(max_processes=1) as pool:
+        async with pool.checkout() as first:
+            pid = first.worker_pid
+        for _ in range(2):
+            registry = server(pool=pool)
+            async with connect(registry) as client:
+                assert await registry.code_mode.pool() is pool
+                result = await client.call_tool("code_mode", {"code": "6 * 7"})
+                assert result.structured_content == 42
+        async with pool.checkout() as last:
+            assert last.worker_pid == pid
+
+
+async def test_owned_pool():
+    pool = monty.AsyncMonty(max_processes=1)
+    registry = server(pool=pool, pool_owner=True)
+    async with connect(registry):
+        assert await registry.code_mode.pool() is pool
+        async with registry.code_mode.session() as session:
+            pid = session.worker_pid
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    await registry.aclose()
+
+
+async def test_run_resources(tmp_path):
+    (tmp_path / "input").write_text("mounted")
+    calls = []
+
+    async def handler(*, name, args, **kwargs):
+        calls.append((name, str(args[0])))
+        return "virtual"
+
+    class FileMode(CodeMode):
+        async def run(self, ex, program_id, execute):
+            with monty.MountDir(
+                host_path=tmp_path, virtual_path="/data", mode="read-only"
+            ) as mount:
+                return await execute(pool=pool, mount=mount, os=handler)
+
+    registry = Registry("test", "1", extensions=[FileMode()])
+    async with monty.AsyncMonty(max_processes=1) as pool:
+        async with connect(registry) as client:
+            program = """
+from pathlib import Path
+import sandbox
+import tools
+[Path("/data/input").read_text(), Path("/out").read_text(), "max_processes" in sandbox.budget()]
+"""
+            result = await client.call_tool("code_mode", {"code": program})
+            assert result.structured_content == ["mounted", "virtual", False]
+            result = await client.call_tool("code_mode", {"code": "import time\ntime.sleep(1)"})
+            assert result.is_error
+            assert "sleep" in result.content[0].text
+            assert calls == [("Path.read_text", "/out")]
+        async with pool.checkout() as session:
+            assert await session.feed_run("42") == 42
+
+
 @pytest.mark.parametrize("transport", [connect, over_http])
 async def test_worker_lifetime(transport):
     registry = server(max_processes=1)

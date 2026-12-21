@@ -22,7 +22,7 @@ STANDARD_MODULES = {
     "math": "sqrt(x), ceil(x), floor(x), log(x), isfinite(x), pi",
     "os": "path.join(*parts). No environment, file or process access.",
     "os.path": "basename(path), dirname(path), join(*parts)",
-    "pathlib": "Path(path).name, Path(path).suffix. No file access.",
+    "pathlib": "Path(path).name, Path(path).suffix. File access depends on the server.",
     "posixpath": "dirname(path), basename(path), join(*parts)",
     "random": "randint(low, high), choice(items)",
     "re": "findall(pattern, text), search(pattern, text), sub(pattern, replacement, text)",

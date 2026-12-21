@@ -7,9 +7,11 @@ import gzip
 import inspect
 import zlib
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, NonNegativeInt, PositiveFloat
+from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveFloat
 
 from aiohttp_tiny_mcp import Exchange, NeedInput, NeedsInput
 from aiohttp_tiny_mcp.server.tasks import stop
@@ -22,6 +24,7 @@ from .snapshots import unpack
 
 class Checkpoint(BaseModel):
     model_config = ConfigDict(ser_json_bytes="base64", val_json_bytes="base64", allow_inf_nan=False)
+    program_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     snapshot: bytes
     pending: dict[int, NeedsInput]
     remaining: NonNegativeInt
@@ -110,12 +113,53 @@ async def answer(
         return {"exception": exc}
 
 
+@dataclass
+class Execute:
+    """Start or resume the program for this call to CodeMode.run."""
+
+    bindings: Bindings
+    code: str
+    program_id: str
+    checkpoint: Checkpoint | None
+
+    async def __call__(
+        self,
+        *,
+        pool: monty.AsyncMonty | None = None,
+        os: monty.OsHandler | None = None,
+        mount: monty.MountDir | list[monty.MountDir] | None = None,
+        cwd: str = "/",
+    ) -> Any:
+        """Use the supplied resources for this call. The application owns them."""
+        ex = self.bindings.ops.parent
+        runtime = ex.registry.code_mode
+        assert runtime is not None
+        self.bindings.pool = pool
+        self.bindings.os = os
+        self.bindings.cwd = PurePosixPath(cwd)
+        value = await execute(
+            runtime,
+            self.bindings,
+            self.code,
+            self.checkpoint,
+            self.bindings.resume,
+            program_id=self.program_id,
+            mount=mount,
+        )
+        if isinstance(value, Checkpoint):
+            raise await suspend(ex, self.bindings, value)
+        return value
+
+
 async def execute(
     runtime: Runtime,
     bindings: Bindings,
     code: str,
     checkpoint: Checkpoint | None = None,
     resume: Callable[[int, NeedsInput], Awaitable[Any]] | None = None,
+    *,
+    program_id: str,
+    mount: monty.MountDir | list[monty.MountDir] | None = None,
 ) -> Any:
     limits = bindings.mode.limits
     parent = bindings.ops.parent
@@ -131,6 +175,7 @@ async def execute(
     running: dict[int, asyncio.Task[monty.ExternalSettledResult | NeedsInput]] = {}
     waiting: dict[int, NeedsInput] = {}
     async with runtime.session(
+        pool=bindings.pool,
         deadline=deadline,
         limits=limits.interpreter(),
         modules=modules,
@@ -140,7 +185,8 @@ async def execute(
             if checkpoint is None:
                 step = await session.feed_start(
                     code,
-                    cwd="/",
+                    cwd=str(bindings.cwd),
+                    mount=mount,
                     os=bindings.handle_os,
                     inputs={"ToolError": RuntimeError},
                     print_callback=lambda *_: None,
@@ -150,7 +196,10 @@ async def execute(
                 bindings.remaining = checkpoint.remaining
                 try:
                     step = await session.load_snapshot(
-                        checkpoint.snapshot, os=bindings.handle_os, print_callback=lambda *_: None
+                        checkpoint.snapshot,
+                        mount=mount,
+                        os=bindings.handle_os,
+                        print_callback=lambda *_: None,
                     )
                 except (ValueError, RuntimeError, monty.MontyError):
                     raise ValueError("Invalid Code Mode snapshot.") from None
@@ -168,6 +217,7 @@ async def execute(
                         if not waiting:
                             raise ValueError("Missing host call.")
                         return Checkpoint(
+                            program_id=program_id,
                             snapshot=step.dump(),
                             pending=waiting,
                             remaining=bindings.remaining,
