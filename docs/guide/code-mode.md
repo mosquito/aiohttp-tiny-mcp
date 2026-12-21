@@ -807,21 +807,43 @@ asyncio.run(main())
 
 Call `sandbox.budget()` to inspect configured limits. Set these options on `CodeMode`.
 
-| Option | Default | Scope |
-| --- | ---: | --- |
-| `max_processes` | 32 | Workers per registry and event loop in each server process |
-| `max_calls` | 1024 | MCP operations, application functions and all `sandbox` calls per program |
-| `max_suspensions` | Automatic | Host calls, future resolutions and other Monty events per program |
-| `concurrency` | 8 | Concurrent calls in a program |
-| `user_concurrency` | 4 | Programs of one authenticated identity that run at the same time, in each server process |
-| `timeout` | 60 s | Time in the worker queue, the program and host calls. The timer stops for user input. |
-| `turn_timeout` | 0.5 s | Computation between two host calls. Host calls and user input do not count. |
-| `time_source` | Automatic | Clock of `turn_timeout` and interpreter time: `"cpu"` on Linux, `"wall"` on other systems |
-| `memory_limit` | 64 MiB | Interpreter allocations |
-| `max_code_bytes` | 64 KiB | UTF-8 source |
-| `max_argument_bytes` | 256 KiB | JSON arguments per call |
-| `max_result_bytes` | 1 MiB | JSON result per call |
-| `max_output_bytes` | 256 KiB | Final JSON value |
+Each limit protects one resource. The tables say what each option limits
+and what happens when a program reaches it.
+
+**Server resources.** These limits decide how many programs run at once and
+how much memory they take.
+
+| Option | Default | What it limits | When it is reached |
+| --- | ---: | --- | --- |
+| `max_processes` | 32 | Interpreter workers per registry and event loop in each server process. Each running program holds one worker. | A new program waits for a free worker within its `timeout`. |
+| `user_concurrency` | 4 | Programs of one authenticated identity that run at the same time, in each server process. Keeps one caller from taking all workers. | Another program of that identity waits for a place within its `timeout`. |
+| `memory_limit` | 64 MiB | Interpreter allocations of one program. With 32 workers, the interpreters use at most about 2.2 GiB. | The program stops with `MemoryError`. |
+
+**Time.** These limits decide how long a program can hold a worker.
+
+| Option | Default | What it limits | When it is reached |
+| --- | ---: | --- | --- |
+| `timeout` | 60 s | Elapsed time of the program: the wait for a worker, the computation and host calls. The timer stops for user input. | The program stops with "The program timed out." |
+| `turn_timeout` | 0.5 s | Computation between two host calls. Stops a loop such as `while True: pass`. Host calls and user input do not count. | The program stops with "The program timed out." |
+| `time_source` | Automatic | The clock of the interpreter limits: `"cpu"` on Linux, `"wall"` on other systems. With `"cpu"`, a busy processor does not take time from a program. | Not a limit. |
+
+**Calls.** These limits decide how much work a program can ask from the server.
+
+| Option | Default | What it limits | When it is reached |
+| --- | ---: | --- | --- |
+| `max_calls` | 1024 | MCP operations, application functions and `sandbox` calls of one program, including page reads. Bounds the writes that one program can make. | The call raises `ToolError`, which the program can catch. |
+| `concurrency` | 8 | Calls of one program that run at the same time. | Other calls wait until a call finishes. |
+| `max_suspensions` | Automatic | Host calls, future resolutions and other interpreter events of one program. A safety net under `max_calls`. | The program stops with an error that it cannot catch. |
+
+**Data size.** These limits bound the data that passes between the program,
+the server and the client.
+
+| Option | Default | What it limits | When it is reached |
+| --- | ---: | --- | --- |
+| `max_code_bytes` | 64 KiB | UTF-8 source of the program. | The server refuses the program before it starts. |
+| `max_argument_bytes` | 256 KiB | JSON arguments of one call. | The call raises `ToolError`. |
+| `max_result_bytes` | 1 MiB | JSON result of one call, for example one page. | The call raises `ToolError`. |
+| `max_output_bytes` | 256 KiB | The final JSON value of the program. | The program returns an error instead of the value. |
 
 The higher call limit also applies to tools that write data. Set a lower
 `max_calls` if necessary. A node cannot resume a saved program if its
