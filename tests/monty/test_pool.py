@@ -59,7 +59,8 @@ async def test_cpu_time_stops_a_loop():
     registry = server(time_source="cpu", timeout=10, turn_timeout=0.2)
     async with connect(registry) as client:
         result = await client.call_tool("code_mode", {"code": "while True:\n    pass\n"})
-    assert result.is_error and "timed out" in result.content[0].text
+    assert result.is_error
+    assert result.content[0].text.startswith("TimeoutError: turn time limit exceeded")
 
 
 async def test_borrowed_pool():

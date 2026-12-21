@@ -850,7 +850,7 @@ how much memory they take.
 | Option | Default | What it limits | When it is reached |
 | --- | ---: | --- | --- |
 | `timeout` | 60 s | Elapsed time of the program: the wait for a worker, the computation and host calls. The timer stops for user input. | The program stops with "The program timed out." |
-| `turn_timeout` | 0.5 s | Computation between two host calls. Stops a loop such as `while True: pass`. Host calls and user input do not count. | The program stops with "The program timed out." |
+| `turn_timeout` | 0.5 s | Computation between two host calls. Stops a loop such as `while True: pass`. Host calls and user input do not count. | The program stops with an error that it cannot catch, for example "TimeoutError: turn time limit exceeded: 500.2ms > 500ms". |
 | `time_source` | Automatic | The clock of the interpreter limits: `"cpu"` on Linux, `"wall"` on other systems. With `"cpu"`, a busy processor does not take time from a program. | Not a limit. |
 
 **Calls.** These limits decide how much work a program can ask from the server.
@@ -926,7 +926,11 @@ Code Mode cannot determine the pool size of a supplied pool for
 
 Each program gets a fresh session. The interpreter uses the same time limit
 as the program. Positive sleep durations are disabled. The recursion depth
-limit is 128. A single operation can finish after the timer. Process memory
+limit is 128. A single operation can finish after the timer. When one
+operation, such as a multiplication of very large integers, runs longer than
+`turn_timeout` and one more second, Monty stops the worker. The agent then
+gets "The Python worker could not complete the program.", and the server log
+gets a warning with the Monty text. Process memory
 can exceed the interpreter allocation limit. Host functions run outside that
 limit. A synchronous function can continue in a thread after cancellation.
 

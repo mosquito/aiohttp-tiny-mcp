@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 from collections.abc import Callable, Set
 from typing import Any, ClassVar, Literal, TypeVar
@@ -19,6 +20,8 @@ from .resources import publish
 from .runtime import TIMEOUT, Runtime, bounded_json, error_message, monty
 
 __all__ = ["CodeMode", "Execute"]
+
+log = logging.getLogger(__name__)
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -211,12 +214,10 @@ class CodeMode(Extension):
         except TimeoutError:
             return CallToolResult.failure(TIMEOUT)
         except (monty.MontyRuntimeError, monty.MontySyntaxError, ValueError) as exc:
-            if isinstance(exc, monty.MontyRuntimeError) and isinstance(
-                exc.exception(), TimeoutError
-            ):
-                return CallToolResult.failure(TIMEOUT)
             return CallToolResult.failure(error_message(exc, limits.max_output_bytes))
-        except monty.MontyError:
+        except monty.MontyError as exc:
+            # The text can contain details of the worker process, so only the log gets it.
+            log.warning("Code Mode worker failed: %s", exc)
             return CallToolResult.failure("The Python worker could not complete the program.")
 
         try:
