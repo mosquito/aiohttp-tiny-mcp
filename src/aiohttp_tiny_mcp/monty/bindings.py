@@ -8,11 +8,20 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
-from aiohttp_tiny_mcp import CallToolResult, Exchange, NeedInput, NeedsInput, TextContent
-from aiohttp_tiny_mcp.protocol.core import LOG_LEVELS
+from aiohttp_tiny_mcp import (
+    CallToolResult,
+    Exchange,
+    NeedInput,
+    NeedsInput,
+    TaskHandle,
+    TextContent,
+)
+from aiohttp_tiny_mcp.protocol.core import LOG_LEVELS, AnswerAction
 from aiohttp_tiny_mcp.protocol.models import CallToolParams, GetPromptParams, ReadResourceParams
 from aiohttp_tiny_mcp.server.resource_auth import resource_refusal, visible_resource
 from aiohttp_tiny_mcp.server.specs import ResourceSpec
+from aiohttp_tiny_mcp.server.task_records import WAIT_STEP
+from aiohttp_tiny_mcp.server.task_tools import TaskCancel, TaskGet, TaskUpdate
 
 from .catalogue import Catalogue, attribute
 from .dispatch import Operations, PendingCall
@@ -21,6 +30,31 @@ from .runtime import bounded_json, error_message, monty
 
 if TYPE_CHECKING:
     from . import CodeMode
+
+TASKS_MODULE = """
+import asyncio
+import _jobs
+
+pending = {}
+
+class Job:
+    def __init__(self, id):
+        if not isinstance(id, str) or not id:
+            raise RuntimeError("Job unavailable.")
+        self.id = id
+
+    async def wait(self):
+        if self.id not in pending:
+            pending[self.id] = asyncio.create_task(_jobs.wait(self.id))
+        return await pending[self.id]
+
+    async def cancel(self):
+        return await _jobs.cancel(self.id)
+
+def unpack(pair):
+    task_id, value = pair
+    return value if task_id is None else Job(id=task_id)
+"""
 
 
 def tool_value(result: BaseModel) -> Any:
@@ -40,16 +74,13 @@ def tool_value(result: BaseModel) -> Any:
 class Bindings:
     def __init__(self, mode: CodeMode, parent: Exchange) -> None:
         self.mode = mode
-        self.ops = Operations(parent)
+        self.ops = Operations(parent, mode.tool_names)
         self.remaining = mode.limits.max_calls
         self.slots = asyncio.Semaphore(mode.limits.concurrency)
-        self.tools = {
-            name: spec
-            for name, spec in self.ops.tools().items()
-            if mode.tool_names is None or name in mode.tool_names
-        }
+        self.tools = self.ops.tools
         self.tool_functions = {key: self.bind(key) for key in self.tools if attribute(key)}
         self.tool_functions["call"] = self.call
+        self.has_jobs = bool(self.ops.job_tools)
 
     def count_call(self) -> None:
         if not self.remaining:
@@ -85,8 +116,24 @@ class Bindings:
         return await self.invoke(CallToolParams(name=name, arguments=kwargs))
 
     async def resume(self, key: int, pending: NeedsInput) -> Any:
-        previous = PendingCall.model_validate(pending.state)
         parent = self.ops.parent.call
+        if isinstance(pending.state, str):
+            task_id = pending.state
+            replies = {}
+            for name in pending.requests:
+                wire = f"{key}:{name}"
+                action = parent.actions.get(wire, AnswerAction.ACCEPT)
+                replies[name] = {"action": action.value}
+                if action is AnswerAction.ACCEPT:
+                    replies[name]["content"] = parent.answers[wire]
+            update = TaskUpdate(task_id=task_id, input_responses=replies)
+
+            async def submit():
+                return tool_value(await self.ops.invoke(update))
+
+            await self.run(replies, submit, resuming=True)
+            return await self.poll(task_id)
+        previous = PendingCall.model_validate(pending.state)
         for name in pending.requests:
             wire = f"{key}:{name}"
             if wire in parent.answers:
@@ -116,10 +163,46 @@ class Bindings:
                 raise RuntimeError("Prompt unavailable.")
             arguments = [params.name, params.arguments]
 
-        async def invoke() -> Any:
-            return tool_value(await self.ops.invoke(params, previous))
+        task_id: str | None = None
 
-        return await self.run(arguments, invoke, resuming=previous is not None)
+        async def invoke() -> Any:
+            nonlocal task_id
+            result = await self.ops.invoke(params, previous)
+            if isinstance(params, CallToolParams) and isinstance(result, TaskHandle):
+                if params.name not in self.ops.job_tools:
+                    raise RuntimeError("Job unavailable.")
+                task_id = result.task_id
+                return None
+            return tool_value(result)
+
+        value = await self.run(arguments, invoke, resuming=previous is not None)
+        if self.has_jobs and isinstance(params, CallToolParams):
+            return task_id, value
+        return value
+
+    async def wait(self, task_id: str) -> Any:
+        self.count_call()
+        return await self.poll(task_id)
+
+    async def poll(self, task_id: str) -> Any:
+        async def read() -> Any:
+            args = TaskGet(task_id=task_id, wait=WAIT_STEP)
+            try:
+                result = await self.ops.invoke(args)
+            except NeedInput as exc:
+                raise NeedInput(exc.requests, task_id) from None
+            return None if isinstance(result, TaskHandle) else tool_value(result)
+
+        # Release the slot between reads so a queued call can cancel the job.
+        while (value := await self.run(task_id, read, resuming=True)) is None:
+            pass
+        return value
+
+    async def cancel(self, task_id: str) -> str:
+        async def cancel() -> str:
+            return tool_value(await self.ops.invoke(TaskCancel(task_id=task_id)))
+
+        return await self.run(task_id, cancel)
 
     def bind(self, name: str) -> Callable[..., Awaitable[Any]]:
         async def call(*args: Any, **kwargs: Any) -> Any:
@@ -190,19 +273,34 @@ class Bindings:
             if args[0] > 0:
                 raise ValueError("Positive sleep durations are disabled.")
             return None
-        if name != "Path.read_text" or str(args[0]) != "/tools.py":
+        if name != "Path.read_text":
+            return monty.NOT_HANDLED
+        if self.has_jobs and str(args[0]) == "/tasks.py":
+            return TASKS_MODULE
+        if str(args[0]) != "/tools.py":
             return monty.NOT_HANDLED
         # Monty starts external calls immediately. A sandbox coroutine waits for await.
+        unpack = (
+            "    from tasks import unpack\n    return unpack(value)\n"
+            if self.has_jobs
+            else "    return value\n"
+        )
         return "".join(
             f"async def {key}(*args, **kwargs):\n"
             "    import _tools\n"
-            f"    return await _tools.{key}(*args, **kwargs)\n"
+            f"    value = await _tools.{key}(*args, **kwargs)\n"
+            f"{unpack}"
             for key in self.tool_functions
         )
 
     def modules(self) -> dict[str, monty.ExternalModule]:
         return {
             "_tools": monty.ExternalModule(self.tool_functions),
+            **(
+                {"_jobs": monty.ExternalModule({"wait": self.wait, "cancel": self.cancel})}
+                if self.has_jobs
+                else {}
+            ),
             "resources": monty.ExternalModule({"read": self.read}),
             "prompts": monty.ExternalModule({"get": self.get}),
             "sandbox": monty.ExternalModule(

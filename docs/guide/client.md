@@ -244,6 +244,8 @@ client = Client(
 `on_ask` handles user questions. How the client declares elicitation depends
 on the revision. See [Asking the user](asking.md#the-clients-side).
 `on_completion` handles model requests and declares the sampling capability.
+Set `completion_tools=True` if the callback also supports
+[sampling with tools](asking.md#sampling-with-tools).
 See [Model completions](asking.md#completions-asking-the-clients-model).
 `headers` adds headers to each request, for example a credential. See
 [Sending credentials](auth.md#sending-credentials).
@@ -357,6 +359,10 @@ async with Client(url, AdapterSet.default().by_version["2025-06-18"]) as client:
 
 `listen` is covered in [Notifications](notifications.md#changes-to-what-the-server-offers),
 `call_tool`'s question handling in [Asking the user](asking.md).
+
+For a tool that can start a [task](tasks.md#use-one-client-on-all-revisions),
+pass the reply to `client.task(reply)`. The result is a `ClientTask` or
+`None` if the tool gave an immediate answer.
 
 ## Errors
 

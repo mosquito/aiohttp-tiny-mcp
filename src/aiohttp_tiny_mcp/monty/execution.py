@@ -41,6 +41,7 @@ def context(ex: Exchange, bindings: Bindings) -> dict[str, Any]:
         "owner": principal.identity if principal else None,
         "scopes": sorted(principal.scopes) if principal else [],
         "protocol": ex.adapter.version,
+        "has_jobs": bindings.has_jobs,
         "limits": bindings.mode.limits.model_dump(),
     }
 
@@ -66,7 +67,8 @@ async def restore(ex: Exchange, bindings: Bindings) -> Checkpoint | None:
         )
         saved = Checkpoint.model_validate({**ex.state["checkpoint"], "snapshot": raw})
         for pending in saved.pending.values():
-            PendingCall.model_validate(pending.state).parameters()
+            if not isinstance(pending.state, str):
+                PendingCall.model_validate(pending.state).parameters()
     except (KeyError, TypeError, ValueError, EOFError, OSError, zlib.error):
         raise invalid from None
     if (

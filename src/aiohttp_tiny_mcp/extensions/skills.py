@@ -21,8 +21,10 @@ from aiohttp_tiny_mcp.protocol.models import (
     BlobResourceContents,
     CacheableResult,
     ListParams,
+    ListResourcesResult,
     Model,
     ReadResourceParams,
+    ResourceDef,
     TextResourceContents,
 )
 
@@ -54,6 +56,10 @@ class ListSkillsResult(CacheableResult):
 
 class GetSkillResult(CacheableResult):
     skill: Skill
+
+
+class DirectoryParams(ListParams):
+    uri: str
 
 
 class Nothing(BaseModel):
@@ -205,9 +211,10 @@ class Skills(Extension):
         if not definitions:
             raise ValueError(f"no SKILL.md files found in {root}")
         base = root.parent if root / "SKILL.md" in definitions else root
-        extension = cls(SKILLS_EXTENSION)
+        extension = cls(SKILLS_EXTENSION, capabilities={"directoryRead": True})
         contents: dict[Path, bytes] = {}
         entries: dict[str, Skill] = {}
+        directories: dict[str, dict[str, ResourceDef]] = {}
 
         def uri(path: Path) -> str:
             return "skill://" + quote(path.relative_to(base).as_posix(), safe="/")
@@ -226,6 +233,18 @@ class Skills(Extension):
                 size += len(content)
                 if size > MAX_BYTES:
                     raise ValueError(f"skill exceeds {MAX_BYTES} bytes: {definition.parent}")
+                child = path
+                while child != definition.parent:
+                    children = directories.setdefault(uri(child.parent), {})
+                    address = uri(child)
+                    if address in children:
+                        break
+                    children[address] = ResourceDef(
+                        uri=address,
+                        name=child.name,
+                        mime_type=file_type(child.name) if child == path else DIRECTORY,
+                    )
+                    child = child.parent
                 manifest.append(
                     SkillResource(
                         uri=uri(path),
@@ -239,23 +258,39 @@ class Skills(Extension):
                 resources=manifest,
             )
 
-        ordered = sorted(entries)
-
-        @extension.method("skills/list")
-        async def list_skills(args: ListParams) -> ListSkillsResult:
+        def page(ordered: list[str], cursor: str | None) -> tuple[list[str], str | None]:
             start = 0
-            if args.cursor is not None:
+            if cursor is not None:
                 try:
-                    start = ordered.index(args.cursor) + 1
+                    start = ordered.index(cursor) + 1
                 except ValueError:
                     raise Rejected(
                         Failure(FailureKind.INVALID_PARAMS, "invalid skill cursor")
                     ) from None
             selected = ordered[start : start + page_size]
             more = start + len(selected) < len(ordered)
+            return selected, selected[-1] if more else None
+
+        ordered = sorted(entries)
+
+        @extension.method("skills/list")
+        async def list_skills(args: ListParams) -> ListSkillsResult:
+            selected, cursor = page(ordered, args.cursor)
             return ListSkillsResult(
                 skills=[entries[key] for key in selected],
-                next_cursor=selected[-1] if more else None,
+                next_cursor=cursor,
+            )
+
+        @extension.method("resources/directory/read")
+        async def read_directory(args: DirectoryParams) -> ListResourcesResult:
+            children = directories.get(args.uri)
+            if children is None:
+                raise Rejected(
+                    Failure(FailureKind.RESOURCE_NOT_FOUND, f"unknown directory: {args.uri}")
+                )
+            selected, cursor = page(sorted(children), args.cursor)
+            return ListResourcesResult(
+                resources=[children[key] for key in selected], next_cursor=cursor
             )
 
         @extension.method("skills/get")

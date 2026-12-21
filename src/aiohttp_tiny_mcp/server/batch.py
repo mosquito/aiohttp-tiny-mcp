@@ -12,6 +12,11 @@ Item = TypeVar("Item")
 Result = TypeVar("Result")
 
 
+def check_batch_concurrency(value: int) -> None:
+    if type(value) is not int or value < 1:
+        raise ValueError("batch_concurrency must be a positive integer")
+
+
 async def run_batch(
     items: Sequence[Item], execute: Callable[[Item], Awaitable[Result]], concurrency: int
 ) -> list[Result]:

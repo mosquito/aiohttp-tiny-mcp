@@ -19,7 +19,7 @@ from .protocol.models import Implementation
 from .protocol.selection import AdapterSet
 from .server.http import Endpoint
 from .server.registry import Registry
-from .server.stdio import serve_stdio
+from .server.stdio import Payload, serve_stdio
 
 
 class Pipe:
@@ -83,6 +83,8 @@ async def connect(
     on_ask: Elicitor | None = None,
     completion: str | Mapping[str, Any] | None = None,
     on_completion: CompletionProvider | None = None,
+    completion_tools: bool = False,
+    extensions: Mapping[str, Mapping[str, Any]] | None = None,
     client_info: Implementation | None = None,
     initialize: bool = True,
     limit: int = DEFAULT_STREAM_LIMIT,
@@ -104,7 +106,7 @@ async def connect(
     chosen = pick(adapter)
     to_server, to_client = Pipe(limit=limit), Pipe(limit=limit)
 
-    def send(payload: Mapping[str, Any]) -> None:
+    def send(payload: Payload) -> None:
         to_client.write((json.dumps(payload, ensure_ascii=False) + "\n").encode())
 
     served = asyncio.ensure_future(serve_stdio(registry, to_server.reader, send))
@@ -115,6 +117,8 @@ async def connect(
         client_info=client_info,
         on_ask=on_ask or answering(answers),
         on_completion=on_completion or completing(completion),
+        completion_tools=completion_tools,
+        extensions=extensions,
     )
     try:
         if initialize:
@@ -161,6 +165,8 @@ async def over_http(
     on_ask: Elicitor | None = None,
     completion: str | Mapping[str, Any] | None = None,
     on_completion: CompletionProvider | None = None,
+    completion_tools: bool = False,
+    extensions: Mapping[str, Mapping[str, Any]] | None = None,
     headers: Mapping[str, str] | None = None,
     initialize: bool = True,
 ) -> AsyncGenerator[Client, None]:
@@ -181,6 +187,8 @@ async def over_http(
                 headers=headers,
                 on_ask=on_ask or answering(answers),
                 on_completion=on_completion or completing(completion),
+                completion_tools=completion_tools,
+                extensions=extensions,
             ) as client:
                 if initialize:
                     await client.initialize()

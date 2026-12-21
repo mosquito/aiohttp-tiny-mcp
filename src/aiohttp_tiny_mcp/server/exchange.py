@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -17,6 +17,7 @@ from aiohttp_tiny_mcp.protocol.adapter import Adapter, RequestLike
 from aiohttp_tiny_mcp.protocol.core import (
     COMPLETION_KEY,
     NEEDED_CAPABILITY,
+    QUESTIONS,
     Answer,
     AnswerAction,
     Call,
@@ -28,18 +29,22 @@ from aiohttp_tiny_mcp.protocol.core import (
     Rejected,
     answer_of,
     logs_at,
+    uses_sampling_tools,
 )
 from aiohttp_tiny_mcp.protocol.models import (
     CompletionMessage,
     CompletionRequest,
     CompletionResult,
     TaskHandle,
+    ToolDef,
     serialized,
 )
 from aiohttp_tiny_mcp.storage.hub import ASK, Hub, topic
 from aiohttp_tiny_mcp.storage.sessions import Session, SessionAccess
 from aiohttp_tiny_mcp.storage.sessions import new_session_id as new_id
 from aiohttp_tiny_mcp.transport.sse import SSEResponse
+
+from .task_records import TaskContext
 
 if TYPE_CHECKING:
     from .registry import Registry
@@ -189,6 +194,8 @@ class Exchange:
         temperature: float | None = None,
         stop_sequences: Sequence[str] | None = None,
         metadata: Mapping[str, Any] | None = None,
+        tools: Sequence[ToolDef | Mapping[str, Any]] | None = None,
+        tool_choice: Mapping[str, Literal["auto", "required", "none"]] | None = None,
     ) -> CompletionResult:
         """Ask the client's model to complete the conversation, and return what it answered.
 
@@ -209,6 +216,8 @@ class Exchange:
             temperature=temperature,
             stop_sequences=stop_sequences,
             metadata=metadata,
+            tools=tools,
+            tool_choice=tool_choice,
         )
         return self._read_completion(await self.request_input(key, request.as_input()))
 
@@ -226,6 +235,25 @@ class Exchange:
         except ValueError as error:
             raise Rejected(Failure(FailureKind.MALFORMED, str(error))) from None
 
+    def missing_capabilities(self, requests: Iterable[InputRequest]) -> dict[str, Any]:
+        """Check all requests before the first question goes to the client."""
+        declared = self.call.client.capabilities
+        missing: dict[str, Any] = {}
+        for request in requests:
+            method = str(request.get("method"))
+            if self.adapter.asks_in_arguments and method in QUESTIONS:
+                continue
+            name = NEEDED_CAPABILITY.get(method, "elicitation")
+            capability = declared.get(name)
+            if uses_sampling_tools(request):
+                if not isinstance(capability, Mapping) or not isinstance(
+                    capability.get("tools"), Mapping
+                ):
+                    missing["sampling"] = {"tools": {}}
+            elif capability is None:
+                missing.setdefault(name, {})
+        return missing
+
     async def request_input(self, key: str, request: InputRequest) -> Mapping[str, Any]:
         """Put one server request to the client, through whatever channel there is.
 
@@ -234,12 +262,11 @@ class Exchange:
         request, `NeedInput` hands it to the dispatcher, which resolves it by restart.
         """
         self.refuse_input_after_task()
+        if self.missing_capabilities((request,)):
+            raise NeedInput({key: request})
         if self.answered(key):
             return self.call.answers.get(key) or {}
-        needed = NEEDED_CAPABILITY.get(str(request.get("method")))
-        if self.adapter.can_push_request and (
-            needed is None or self.call.client.capabilities.get(needed) is not None
-        ):
+        if self.adapter.can_push_request:
             return await self.push(key, request, timeout=waiting_for(request, self.registry))
         raise NeedInput({key: request})
 
@@ -303,6 +330,7 @@ class Exchange:
         A tool that returns its result or a task reads this before it creates
         a task. A client without the Tasks extension and without the task
         tools cannot read a task, thus the tool must give its result at once.
+        Code Mode can read the local task records on all revisions.
         """
         return self.task_call and self.task_readable
 
@@ -320,22 +348,28 @@ class Exchange:
         if not self.task_readable:
             raise RuntimeError("this client cannot read a task: check ex.can_create_task first")
         owner = self.principal.identity if self.principal is not None else None
-        record = await self.registry.tasks.open(owner)
+        record = await self.registry.tasks.open(owner, tool=self.call.target)
         self.run_tasks.append(record.id)
         return record.handle()
 
-    async def create_task(self, work: Coroutine[Any, Any, Any]) -> TaskHandle[Any]:
+    async def create_task(
+        self, work: Coroutine[Any, Any, Any] | Callable[[TaskContext], Coroutine[Any, Any, Any]]
+    ) -> TaskHandle[Any]:
         """Create a task, run `work` in this process, and return the handle.
 
         The value that `work` returns becomes the result of the tool. The
-        dependencies of the call are released when the handler returns, thus
-        `work` must open its own.
+        dependencies of the call are released when the handler returns.
+        Pass an async function that accepts a TaskContext to ask for input.
         """
         try:
             handle = await self.create_task_handle()
         except BaseException:
-            work.close()
+            if isinstance(work, Coroutine):
+                work.close()
             raise
+        if not isinstance(work, Coroutine):
+            owner = self.principal.identity if self.principal is not None else None
+            work = work(TaskContext(self.registry.tasks, handle.task_id, owner))
         self.registry.tasks.launch(handle.task_id, work)
         return handle
 

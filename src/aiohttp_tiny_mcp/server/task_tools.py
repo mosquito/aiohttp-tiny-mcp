@@ -13,7 +13,9 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, Field
 
 from aiohttp_tiny_mcp.protocol.models import (
+    TASK_ID_KEY,
     CallToolResult,
+    Meta,
     TaskHandle,
     TaskStatus,
     TextContent,
@@ -27,7 +29,7 @@ if TYPE_CHECKING:
     from .registry import Registry
 
 TASKS_EXTENSION = "io.modelcontextprotocol/tasks"
-TASK_TOOL_NAMES = frozenset({"mcp_task_get", "mcp_task_cancel"})
+TASK_TOOL_NAMES = frozenset({"mcp_task_get", "mcp_task_cancel", "mcp_task_update"})
 
 #: The wait that a tool result recommends to the model, in seconds.
 SUGGESTED_WAIT = 30
@@ -39,7 +41,7 @@ class TaskForms:
 
     #: The client declares the Tasks extension on this request.
     native: bool
-    #: The request gets the tools `mcp_task_get` and `mcp_task_cancel`.
+    #: The request gets the task tools.
     tools: bool
 
     @property
@@ -120,20 +122,37 @@ class TaskGet(BaseModel):
         ge=0,
         description="Seconds to wait for the result. 0 returns the current state at once.",
     )
+    state: bool = Field(default=False, description="Return the full task state.")
 
 
 class TaskCancel(BaseModel):
     task_id: str = Field(description="The id of the task.")
 
 
+class TaskUpdate(BaseModel):
+    task_id: str
+    input_responses: dict[str, dict[str, Any]]
+
+
+async def mcp_task_update(args: TaskUpdate, ex: Exchange) -> str:
+    """Answer pending task questions. Use the keys from inputRequests."""
+    await ex.registry.tasks.update(args.task_id, owner_of(ex), args.input_responses)
+    return "The task received the answers."
+
+
 async def mcp_task_get(args: TaskGet, ex: Exchange) -> CallToolResult:
     """Get the result of a task that a tool started.
 
-    Returns the result of that tool when the task is complete. Otherwise the
-    call fails with a text that tells the state of the task. Set `wait` to
-    hold the call until the task is complete.
+    Returns the tool result or pending questions for mcp_task_update.
+    Set wait to wait for a result or a question. Other states give a tool error.
     """
     record = await ex.registry.tasks.wait(args.task_id, owner_of(ex), args.wait)
+    if args.state or record.status is TaskStatus.INPUT_REQUIRED:
+        return CallToolResult.of(record.state())
+    return task_result(record, ex)
+
+
+def task_result(record: TaskRecord, ex: Exchange) -> CallToolResult:
     if record.status is TaskStatus.COMPLETED:
         return CallToolResult.model_validate(record.result or {"content": []})
     if record.status is TaskStatus.FAILED:
@@ -160,4 +179,8 @@ def handle_result(handle: TaskHandle[Any], ex: Exchange) -> CallToolResult:
         f"Task {handle.task_id} started. To get the result, call mcp_task_get with "
         f'task_id="{handle.task_id}" and wait={suggested_wait(ex)}.'
     )
-    return CallToolResult(content=[TextContent(text=text)], structured_content=handle.wire())
+    return CallToolResult(
+        content=[TextContent(text=text)],
+        structured_content=handle.wire(),
+        meta=Meta.model_validate({TASK_ID_KEY: handle.task_id}),
+    )

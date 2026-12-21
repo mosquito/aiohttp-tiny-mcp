@@ -11,7 +11,7 @@ import aiohttp
 import pytest
 from pydantic import BaseModel
 
-from aiohttp_tiny_mcp import Client, Exchange, Registry, StaticBasicAuth
+from aiohttp_tiny_mcp import Client, Exchange, Registry, StaticBasicAuth, elicit
 from aiohttp_tiny_mcp.extensions.tasks import TASK_NOTIFICATION, TASKS_EXTENSION, Tasks
 from aiohttp_tiny_mcp.protocol.models import TaskHandle
 from aiohttp_tiny_mcp.server.subscriptions import SUBSCRIPTION_ID, wanted
@@ -120,6 +120,20 @@ async def test_a_listener_gets_each_state_of_its_task():
     assert sent["status"] == "completed"
     assert sent["result"]["structuredContent"] == {"pages": 7}
     assert sent == {key: polled[key] for key in sent}
+
+
+async def test_a_listener_receives_the_pending_questions():
+    registry = Registry("jobs", "1", extensions=[Tasks()])
+    task = await registry.tasks.open()
+    async with serving(registry) as url, client_of(url) as client:
+        stream = client.listen(extra={"taskIds": [task.id]})
+        reading = await acknowledged(client, stream)
+        question = elicit("Continue?")
+        await registry.tasks.change(task.id, question=("confirm", question))
+        frame = await asyncio.wait_for(reading, 5)
+        await stream.aclose()
+        assert frame["params"]["status"] == "input_required"
+        assert frame["params"]["inputRequests"] == {"confirm": question}
 
 
 async def test_a_listener_gets_only_the_tasks_that_it_named():

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import re
 import sys
 from typing import Any
 
@@ -29,7 +28,6 @@ OLDER = [version for version in OVER_HTTP if version != MODERN]
 # The revisions that carry structured content.
 STRUCTURED = {"2026-07-28", "2025-11-25", "2025-06-18"}
 DECLARED = {TASKS_EXTENSION: {}}
-STARTED = re.compile(r"Task (\S+) started")
 
 
 class Args(BaseModel):
@@ -89,9 +87,8 @@ def basic(user: str, password: str) -> dict[str, str]:
 
 
 def task_id_of(result: CallToolResult) -> str:
-    found = STARTED.search(result.content[0].text)
-    assert found is not None, result.content[0].text
-    return found[1]
+    assert result.meta is not None
+    return result.meta.wire()["dev.aiohttp-tiny-mcp/taskId"]
 
 
 async def names(client: Client) -> set[str]:
@@ -258,6 +255,7 @@ async def test_a_client_without_native_tasks_reads_the_task_with_a_tool(version)
                 "plain",
                 "mcp_task_get",
                 "mcp_task_cancel",
+                "mcp_task_update",
             }
             started = await client.call_tool("build_report", {"pages": 5})
             assert isinstance(started, CallToolResult)
@@ -391,6 +389,7 @@ async def test_the_task_tools_have_icons_and_hints(version):
         finally:
             await client.__aexit__(None, None, None)
     assert tools["mcp_task_get"].icons
+    assert tools["mcp_task_update"].icons
     assert tools["mcp_task_cancel"].icons
     assert tools["mcp_task_get"].annotations == {"readOnlyHint": True}
 
@@ -682,7 +681,7 @@ def test_a_task_tool_needs_the_extension():
             return await ex.create_task_handle()
 
 
-@pytest.mark.parametrize("name", ["mcp_task_get", "mcp_task_cancel"])
+@pytest.mark.parametrize("name", ["mcp_task_get", "mcp_task_cancel", "mcp_task_update"])
 def test_the_names_of_the_task_tools_are_reserved(name):
     async def handler(args: Args) -> str:
         return "mine"
@@ -743,9 +742,10 @@ async def test_a_task_belongs_to_the_caller_that_created_it():
             task_id = created["taskId"]
             mine = await alice.request_method("tasks/get", {"taskId": task_id})
             assert mine["status"] == "working"
-            for method in ("tasks/get", "tasks/cancel"):
+            for method in ("tasks/get", "tasks/update", "tasks/cancel"):
                 with pytest.raises(ClientError) as refused:
-                    await bob.request_method(method, {"taskId": task_id})
+                    params = {"inputResponses": {}} if method == "tasks/update" else {}
+                    await bob.request_method(method, {"taskId": task_id, **params})
                 assert refused.value.code == -32602
             assert await jobs.status(task_id) is TaskStatus.WORKING
         finally:
@@ -761,8 +761,9 @@ async def test_the_tools_keep_a_task_from_a_different_caller():
         bob = await opened(url, "2025-11-25", headers=basic("bob", "bob-password"))
         try:
             task_id = task_id_of(await alice.call_tool("build_report", {}))
-            for tool in ("mcp_task_get", "mcp_task_cancel"):
-                refused = await bob.call_tool(tool, {"task_id": task_id})
+            for tool in ("mcp_task_get", "mcp_task_update", "mcp_task_cancel"):
+                params = {"input_responses": {}} if tool == "mcp_task_update" else {}
+                refused = await bob.call_tool(tool, {"task_id": task_id, **params})
                 assert refused.is_error is True
                 assert refused.content[0].text.startswith(f"Task {task_id} was not found.")
             assert await jobs.status(task_id) is TaskStatus.WORKING
@@ -829,16 +830,17 @@ asyncio.run(run_stdio(registry))
         assert state["result"]["content"] == [{"type": "text", "text": "report text"}]
 
 
-async def test_task_input_is_not_a_method_of_this_delivery():
+async def test_task_update_ignores_unknown_keys():
     jobs = Jobs()
     async with serving(jobs.registry) as url:
         client = await opened(url, MODERN, extensions=DECLARED)
         try:
             created = await client.call_tool("build_report", {})
-            with pytest.raises(ClientError) as unknown:
-                await client.request_method(
-                    "tasks/update", {"taskId": created["taskId"], "inputResponses": {}}
-                )
-            assert unknown.value.code == -32601
+            reply = await client.request_method(
+                "tasks/update",
+                {"taskId": created["taskId"], "inputResponses": {"unknown": {"action": "decline"}}},
+            )
+            assert reply["resultType"] == "complete"
+            assert await jobs.status(created["taskId"]) is TaskStatus.WORKING
         finally:
             await client.__aexit__(None, None, None)

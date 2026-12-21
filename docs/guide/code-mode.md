@@ -125,6 +125,66 @@ caller gets an explicit size error.
 To send updates during a call, import `sandbox` and use `await sandbox.progress(1, 2, "Ready")`
 or `await sandbox.log("info", "Ready")`.
 
+## Wait for MCP tasks
+
+When `sandbox.modules()` includes `tasks`, check the tool's `returns` field.
+A tool that always starts a task returns a `Job`. Its `job_result` field
+describes the declared result of `await job.wait()`. A tool that declares
+`TaskMaybe[T]` can return `T | Job`. Both paths give you the same result type.
+
+```{code-block} python
+import asyncio, tools
+from tasks import Job
+
+value = await tools.draft(name="summary")
+summary = await value.wait() if isinstance(value, Job) else value
+jobs = [await tools.build(name=name) for name in ("north", "south")]
+rows = await asyncio.gather(*(job.wait() for job in jobs))
+{"summary": summary, "rows": list(rows)}
+```
+
+The first wait for an id in a program counts as one call. Repeated waits
+give the same result or `ToolError`. A wait occupies the worker and uses
+the program timeout.
+
+To continue in a later program, return `job.id` as the last expression.
+This is the same `taskId` that MCP returns. Save the id before a long wait.
+
+```{code-block} python
+import tools
+
+job = await tools.build(name="north")
+job.id
+```
+
+In the next call, use the saved id to wait for the same task.
+
+```{code-block} python
+from tasks import Job
+
+job = Job(id="paste-the-task-id-here")
+await job.wait()
+```
+
+The constructor makes no server call. When you wait or cancel, the server
+checks the task owner, namespace and current access to the original tool.
+An expired task or a task without a recorded tool gives `ToolError`.
+
+To cancel work that you no longer need, call `await job.cancel()`.
+Each request counts as one call. A completed task keeps its result.
+On another node, work can continue after cancellation. The server discards
+its late result. Ending the program or reaching its timeout only stops
+the wait.
+
+Install the Tasks extension on the registry. Include the original tool
+in the Code Mode tool filter. A job can read the result, send answers and
+request cancellation even when the client has no task tools.
+Code Mode also provides `mcp_task_get`, `mcp_task_update` and `mcp_task_cancel`
+on all revisions unless you exclude them with the filter or use
+`Tasks(tools=False)`. Middleware sees the job operations as `tasks/get`,
+`tasks/update` and `tasks/cancel` on all revisions.
+The module name `tasks` is reserved.
+
 ## User input
 
 A tool, resource or prompt can [ask the user](asking.md#questions-inside-code-mode)

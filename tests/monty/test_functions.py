@@ -57,7 +57,16 @@ async def test_validation(run_code):
 
 
 def test_conflicts():
-    for name in ("tools", "resources", "prompts", "sandbox", "statistics", "bad.name", "import"):
+    for name in (
+        "tools",
+        "resources",
+        "prompts",
+        "sandbox",
+        "tasks",
+        "statistics",
+        "bad.name",
+        "import",
+    ):
         with pytest.raises(ValueError):
             CodeMode(modules={name: {"double": double}})
     mode = CodeMode(modules={"stats": {"double": double}})

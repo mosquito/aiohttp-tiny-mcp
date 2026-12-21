@@ -13,7 +13,6 @@ from aiohttp_tiny_mcp.auth import Principal
 from aiohttp_tiny_mcp.extensions import ExtensionResult
 from aiohttp_tiny_mcp.protocol.core import (
     LOG_LEVELS,
-    NEEDED_CAPABILITY,
     QUESTIONS,
     Failure,
     FailureKind,
@@ -154,15 +153,6 @@ class Dispatcher:
             await states.drop(resumed)
         return outcome
 
-    def undeclared(self, ex: Exchange, e: NeedInput) -> tuple[str, ...]:
-        """Return the required capabilities that the client did not declare."""
-        wanted = {
-            NEEDED_CAPABILITY.get(str(request.get("method")), "elicitation")
-            for request in e.requests.values()
-            if not (ex.adapter.asks_in_arguments and request.get("method") in QUESTIONS)
-        }
-        return tuple(sorted(n for n in wanted if ex.call.client.capabilities.get(n) is None))
-
     def pushable(self, ex: Exchange, e: NeedInput) -> bool:
         """Return whether this revision can push every requested input."""
         for request in e.requests.values():
@@ -174,16 +164,17 @@ class Dispatcher:
     async def resolve_need_input(self, ex: Exchange, e: NeedInput) -> Outcome:
         # The fault is the client's, and the reply names what to declare. A revision
         # with no channel at all reports that the request cannot be put instead.
-        missing = self.undeclared(ex, e)
+        missing = ex.missing_capabilities(e.requests.values())
         if missing:
             if not ex.asks_somehow:
                 return Failure(
                     FailureKind.INPUT_UNSUPPORTED, f"{ex.adapter.version} cannot ask the user"
                 )
+            names = sorted(f"{key}.tools" if value else key for key, value in missing.items())
             return Failure(
                 FailureKind.MISSING_REQUIRED_CAPABILITY,
-                f"client did not declare the {' and '.join(missing)} capability",
-                data={"requiredCapabilities": {name: {} for name in missing}},
+                f"client did not declare the {' and '.join(names)} capability",
+                data={"requiredCapabilities": missing},
             )
         if self.pushable(ex, e) and not ex.adapter.can_ask:
             return await self.ask_on_the_stream(ex, e)
@@ -200,7 +191,7 @@ class Dispatcher:
         """
         asked = first
         for _ in range(PUSH_ASK_ROUNDS):
-            if self.undeclared(ex, asked) or not self.pushable(ex, asked):
+            if ex.missing_capabilities(asked.requests.values()) or not self.pushable(ex, asked):
                 return await self.resolve_need_input(ex, asked)
             answers = dict(ex.call.answers)
             actions = dict(ex.call.actions)
@@ -295,13 +286,16 @@ class Dispatcher:
     async def call_extension(self, ex: Exchange) -> Outcome:
         method = ex.call.target or ""
         for extension in self.registry.extensions.values():
-            bound = extension.methods.get(method)
+            handlers = extension.inbound if ex.call.is_notification else extension.methods
+            bound = handlers.get(method)
             if bound is None or not extension.serves(ex.adapter.version):
                 continue
             try:
                 value = await bound.call(dict(ex.call.arguments), ex)
             except ValidationError as e:
                 return Failure(FailureKind.INVALID_PARAMS, str(e))
+            if ex.call.is_notification:
+                return Value(result=EmptyResult())
             if isinstance(value, ResultModel):
                 return Value(result=value)
             if isinstance(value, BaseModel):
@@ -440,10 +434,22 @@ class Dispatcher:
             or (spec.task and not forms.available)
         ):
             return Failure(FailureKind.UNKNOWN_TARGET, f"unknown tool: {ex.call.target}")
+        outcome = await self.run_tool(ex, spec, task_readable=forms.available)
+        if not isinstance(outcome.result, TaskHandle):
+            return outcome
+        if forms.native:
+            created = ExtensionResult.model_validate(
+                {**outcome.result.wire(), "resultType": "task"}
+            )
+            return Value(result=created)
+        return Value(result=handle_result(outcome.result, ex))
+
+    async def run_tool(self, ex: Exchange, spec: ToolSpec, *, task_readable: bool) -> Value:
+        """Run the handler and check its result before the transport converts it."""
         if (refused := refusal(spec, ex.principal)) is not None:
             return Value(result=CallToolResult.failure(refused))
         ex.task_call = spec.task or spec.task_optional
-        ex.task_readable = forms.available
+        ex.task_readable = task_readable
         try:
             try:
                 value = await spec.bound.call(dict(ex.call.arguments), ex)
@@ -473,10 +479,7 @@ class Dispatcher:
                 )
             )
         await ex.drop_tasks(keep=value.task_id)
-        if forms.native:
-            created = ExtensionResult.model_validate({**value.wire(), "resultType": "task"})
-            return Value(result=created)
-        return Value(result=handle_result(value, ex))
+        return Value(result=value)
 
     async def list_resources(self, ex: Exchange, *, params: ListParams | None = None) -> Outcome:
         hidden = hidden_resources(ex)

@@ -5,11 +5,18 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from aiohttp_tiny_mcp.protocol.adapter import Adapter
-from aiohttp_tiny_mcp.protocol.core import ClientProfile, InputRequest, Operation
+from aiohttp_tiny_mcp.protocol.core import (
+    ClientProfile,
+    InputRequest,
+    Operation,
+    uses_sampling_tools,
+)
 from aiohttp_tiny_mcp.protocol.models import (
+    TASK_ID_KEY,
     CallToolParams,
     CallToolResult,
     CompleteArgument,
@@ -35,6 +42,8 @@ from aiohttp_tiny_mcp.protocol.models import (
     ResourceTemplateDef,
     SetLevelParams,
     SubscribeParams,
+    TaskState,
+    TextContent,
     ToolDef,
 )
 from aiohttp_tiny_mcp.protocol.selection import AdapterSet
@@ -70,6 +79,54 @@ class TransportError(ClientError):
     """
 
 
+@dataclass(frozen=True, slots=True)
+class ClientTask:
+    """Use the task interface that the server selected for this call."""
+
+    id: str
+    _client: BaseClient
+    _native: bool
+
+    async def _tool(self, name: str, **arguments: Any) -> CallToolResult:
+        result = await self._client.call_tool(name, {"task_id": self.id, **arguments})
+        if not isinstance(result, CallToolResult):
+            raise TransportError(-32000, f"Unexpected reply from {name}")
+        if result.is_error:
+            message = " ".join(
+                block.text for block in result.content if isinstance(block, TextContent)
+            )
+            raise ClientError(-32000, message or f"{name} failed")
+        return result
+
+    async def get(self) -> TaskState:
+        """Read the state once, including any questions or final result."""
+        if self._native:
+            state = await self._client.request_method("tasks/get", {"taskId": self.id})
+            return TaskState.model_validate(state)
+        result = await self._tool("mcp_task_get", state=True)
+        if result.structured_content is not None:
+            return TaskState.model_validate(result.structured_content)
+        if len(result.content) == 1 and isinstance(result.content[0], TextContent):
+            return TaskState.model_validate_json(result.content[0].text)
+        raise TransportError(-32000, "Missing task state")
+
+    async def update(self, answers: Mapping[str, Mapping[str, Any]]) -> None:
+        """Send answers with the keys from TaskState.input_requests."""
+        if self._native:
+            await self._client.request_method(
+                "tasks/update", {"taskId": self.id, "inputResponses": answers}
+            )
+        else:
+            await self._tool("mcp_task_update", input_responses=answers)
+
+    async def cancel(self) -> None:
+        """Request cancellation of this task."""
+        if self._native:
+            await self._client.request_method("tasks/cancel", {"taskId": self.id})
+        else:
+            await self._tool("mcp_task_cancel")
+
+
 def is_error(error: Any) -> bool:
     """Return whether `error` is a JSON-RPC error object: a mapping with an integer code."""
     return isinstance(error, Mapping) and type(error.get("code")) is int
@@ -92,6 +149,7 @@ class BaseClient(ABC):
         client_info: Implementation | None = None,
         on_ask: Elicitor | None = None,
         on_completion: CompletionProvider | None = None,
+        completion_tools: bool = False,
         on_notification: Callable[[Mapping[str, Any]], Any] | None = None,
         log_level: str | None = None,
         extensions: Mapping[str, Mapping[str, Any]] | None = None,
@@ -115,6 +173,7 @@ class BaseClient(ABC):
         #: Answers `sampling/createMessage` with a completion. `None` declares no
         #: `sampling` capability, so the server does not ask for one.
         self.on_completion = on_completion
+        self.completion_tools = completion_tools
         self.on_notification = on_notification
         #: The extensions that this client declares, each with its settings.
         #: A revision without native extensions does not send them.
@@ -132,7 +191,7 @@ class BaseClient(ABC):
         if self.on_ask is not None or self.adapter.can_ask:
             found["elicitation"] = {}
         if self.on_completion is not None:
-            found["sampling"] = {}
+            found["sampling"] = {"tools": {}} if self.completion_tools else {}
         if self.extensions and self.adapter.supports_extensions:
             found["extensions"] = {name: dict(item) for name, item in self.extensions.items()}
         return found
@@ -148,7 +207,9 @@ class BaseClient(ABC):
     def can_answer(self, requests: Mapping[str, InputRequest]) -> bool:
         """Whether this client can answer every request of one round."""
         return all(
-            self.answerer(request.get("method")) is not None for request in requests.values()
+            self.answerer(request.get("method")) is not None
+            and (self.completion_tools or not uses_sampling_tools(request))
+            for request in requests.values()
         )
 
     async def answer_request(self, request: InputRequest) -> Mapping[str, Any]:
@@ -271,7 +332,10 @@ class BaseClient(ABC):
             raise ClientError(error["code"], str(error.get("message", "")), error.get("data"))
         return body["result"]
 
-    async def notify(self, method: str, params: Params) -> None:
+    async def notify(self, method: str, params: Params | Mapping[str, Any]) -> None:
+        """Send a notification without a request id or reply."""
+        if not isinstance(params, Params):
+            params = Params.model_validate(dict(params))
         params = self.adapter.client_decorate_params(params, self.profile)
         envelope = {"jsonrpc": "2.0", "method": method, "params": params.wire()}
         await self.send_notification(envelope, method=method)
@@ -347,6 +411,18 @@ class BaseClient(ABC):
             # A task or a request for input is returned as it arrived.
             return result
         return CallToolResult.model_validate(result)
+
+    def task(self, result: CallToolResult | dict[str, Any]) -> ClientTask | None:
+        """Get the task from a tool reply. An immediate result has no task."""
+        if isinstance(result, CallToolResult):
+            if result.is_error or result.meta is None:
+                return None
+            task_id = (result.meta.model_extra or {}).get(TASK_ID_KEY)
+            if isinstance(task_id, str):
+                return ClientTask(task_id, self, False)
+        elif result.get("resultType") == "task" and isinstance(result.get("taskId"), str):
+            return ClientTask(result["taskId"], self, True)
+        return None
 
     async def request_with_input(
         self,

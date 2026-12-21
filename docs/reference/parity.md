@@ -37,11 +37,13 @@ revision: pushed on the call's stream where there is one, and carried in the
 result on `2026-07-28`, which restarts the handler with the answer. The adapter
 chooses the channel; the handler uses the same API. A client that declared no
 `sampling` wire capability is refused with the capability it needs.
+On every supported revision, a client that declares `sampling.tools` can
+receive [sampling requests with tools](../guide/asking.md#sampling-with-tools).
 
 **Tasks.** A tool that returns `TaskHandle[...]` gives a task on every
 revision. A client that declares the Tasks extension on `2026-07-28` reads it
-with `tasks/get`. Each other client reads it with the tool `mcp_task_get`. See
-[Tasks](../guide/tasks.md).
+with `tasks/get`. Other clients use `mcp_task_get`. The Python client selects
+the interface for you with [`client.task(reply)`](../guide/tasks.md#use-one-client-on-all-revisions).
 
 ## What is genuinely lost
 
@@ -95,8 +97,9 @@ publishing declarations a client cannot use. Before upgrading:
   `access_log.install_token_filter()`. This keeps one filter that covers the
   credential names declared by all configured policies.
 
-The new completion API and icon presets are additions; they do not replace a
-released sampling API or add roots support.
+All supported revisions provide model sampling through
+[`ex.completion()`](../guide/asking.md#completions-asking-the-clients-model).
+The package does not support roots.
 
 **Tool names.** The specification's rule is a character set and a length, and
 this package refuses a name that breaks it at registration. The official SDK

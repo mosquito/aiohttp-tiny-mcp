@@ -399,8 +399,7 @@ assert done.content[0].text == "went ahead"
 
 ## Completions: asking the client's model
 
-A question goes to a person. `ex.completion` goes to the client's model, which is
-the other thing a server may ask for:
+Use `ex.completion()` for sampling. It asks the client's model to generate a reply.
 
 <!-- name: async test_asking_completion; fixtures: serve -->
 ```python
@@ -494,5 +493,28 @@ The dialog shows the completion request and replies as `console-operator`.
 See [The console](console.md#questions) and the `summarize` tool in
 `examples/demo.py` for a runnable example.
 
-`sampling.tools`, where a model may call tools during the completion, is not
-implemented here.
+### Sampling with tools
+
+Use the same `ex.completion()` call on every supported revision.
+To accept tool calls, set `completion_tools=True` with `on_completion` on
+the HTTP or stdio client. The client declares `sampling.tools` and the
+callback receives `tools` and `toolChoice` in the request parameters.
+
+On older revisions, both peers must support these optional fields.
+If the client does not declare `sampling.tools`, the server returns an
+error with `requiredCapabilities` before it sends the request.
+
+```{code-block} python
+reply = await ex.completion(
+    messages=[{"role": "user", "content": {"type": "text", "text": "Read the meter."}}],
+    max_tokens=100,
+    tools=[{"name": "read_meter", "inputSchema": {"type": "object"}}],
+    tool_choice={"mode": "auto"},
+)
+```
+
+`reply.content` can be a single block or a list. A `ToolUseContent` block
+gives the call `id`, tool `name` and `input`. The library does not run the tool.
+Check the name, arguments and permissions before you run it. To continue,
+send the assistant message and a user message with a `ToolResultContent`
+block for each call. Set `tool_use_id` to the call id and use a new completion key.

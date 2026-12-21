@@ -409,6 +409,7 @@ All chat operations use MCP. The server instructions, tool descriptions, and
 | `send_dm` | `user`, `text` | `parent_id`, `send_to_channel` |
 | `code_mode` | `code` | — |
 | `mcp_task_get` | `task_id` | `wait` |
+| `mcp_task_update` | `task_id`, `input_responses` | — |
 | `mcp_task_cancel` | `task_id` | — |
 
 With `wait`, an empty inbox can answer with a task. Read it with

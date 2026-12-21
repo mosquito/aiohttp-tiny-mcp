@@ -14,7 +14,7 @@ from .catalogue import argument_type
 from .stdlib import STANDARD_MODULES
 
 Modules = Mapping[str, Mapping[str, Callable[..., Any]]]
-RESERVED = frozenset({"sandbox", "tools", "resources", "prompts", *STANDARD_MODULES})
+RESERVED = frozenset({"sandbox", "tools", "resources", "prompts", "tasks", *STANDARD_MODULES})
 
 
 def check_name(name: str) -> None:

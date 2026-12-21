@@ -163,7 +163,7 @@ automatically. See [Asking the user](https://mosquito.github.io/aiohttp-tiny-mcp
 
 ## An MCP server for Docker
 
-[docker-mcp](https://github.com/mosquito/docker-mcp) is a complete server built
+[docker-tiny-mcp](https://github.com/mosquito/docker-tiny-mcp) is a complete server built
 on this library: a real client library underneath, a real store and event
 source, a command line, tests that need no Docker, JWT authentication and an
 unprivileged mode. It is the worked example of everything here, and it lives in

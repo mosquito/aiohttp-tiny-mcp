@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from pydantic import BaseModel
@@ -16,6 +17,7 @@ from aiohttp_tiny_mcp import (
     NeedInput,
     Registry,
     TextContent,
+    ToolUseContent,
     elicit,
 )
 from aiohttp_tiny_mcp.client.base import ClientError
@@ -25,6 +27,80 @@ from aiohttp_tiny_mcp.testing import connect, over_http
 # `asyncio_mode = auto` runs the async tests here.
 
 VERSIONS = tuple(AdapterSet.default().by_version)
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("transport", [connect, over_http])
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_sampling_tools(version, transport, enabled):
+    registry = Registry("test", "1")
+    seen = []
+
+    @registry.tool
+    async def plan(args: Topic, ex: Exchange):
+        reply = await ex.completion(
+            messages=[CompletionMessage(role="user", content=TextContent(text=args.about))],
+            max_tokens=50,
+            tools=[{"name": "read", "inputSchema": {"type": "object"}}],
+            tool_choice={"mode": "required"},
+        )
+        text, use = reply.content
+        assert isinstance(use, ToolUseContent)
+        return [reply.text, use.id, use.name, use.input]
+
+    async def model(request):
+        seen.append(request["params"])
+        return {
+            "role": "assistant",
+            "model": "test",
+            "stopReason": "toolUse",
+            "content": [
+                {"type": "text", "text": "Read."},
+                {"type": "tool_use", "id": "a", "name": "read", "input": {"id": 1}},
+            ],
+        }
+
+    async with transport(
+        registry, adapter=version, on_completion=model, completion_tools=enabled
+    ) as client:
+        if enabled:
+            result = await client.call_tool("plan", {"about": "item"})
+            assert not result.is_error
+            assert json.loads(result.content[0].text) == ["Read.", "a", "read", {"id": 1}]
+            (params,) = seen
+            assert params["tools"][0]["inputSchema"]["type"] == "object"
+            assert params["toolChoice"] == {"mode": "required"}
+        else:
+            with pytest.raises(ClientError, match="sampling.tools") as exc:
+                await client.call_tool("plan", {"about": "item"})
+            assert exc.value.data == {"requiredCapabilities": {"sampling": {"tools": {}}}}
+            assert not seen
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("options", [{"tools": []}, {"tool_choice": {"mode": "auto"}}])
+async def test_explicit_sampling_checks_the_whole_round(version, options):
+    registry = Registry("test", "1")
+    seen = []
+
+    @registry.tool
+    async def plan(args: Topic):
+        raise NeedInput(
+            {
+                "plain": CompletionRequest(messages=[], max_tokens=8).as_input(),
+                "with_tools": CompletionRequest(messages=[], max_tokens=8, **options).as_input(),
+            }
+        )
+
+    async def model(request):
+        seen.append(request)
+        return {}
+
+    async with connect(registry, adapter=version, on_completion=model) as client:
+        with pytest.raises(ClientError, match="sampling.tools") as exc:
+            await client.call_tool("plan", {"about": "item"})
+    assert exc.value.data == {"requiredCapabilities": {"sampling": {"tools": {}}}}
+    assert not seen
 
 
 class Topic(BaseModel):
@@ -153,12 +229,16 @@ async def test_the_request_carries_what_the_handler_stated():
     ]
 
 
-async def test_a_client_declares_sampling_only_with_a_callback():
+@pytest.mark.parametrize("version", VERSIONS)
+async def test_a_client_declares_sampling_only_with_a_callback(version):
     """Silence is not a promise: the capability follows the callback."""
-    async with connect(registry_that_samples(), adapter="2026-07-28") as client:
+    async with connect(registry_that_samples(), adapter=version, completion_tools=True) as client:
         assert "sampling" not in client.capabilities
-    async with connect(registry_that_samples(), adapter="2026-07-28", completion="x") as client:
+    async with connect(registry_that_samples(), adapter=version, completion="x") as client:
         assert client.capabilities["sampling"] == {}
+        assert not client.can_answer(
+            {"a": {"method": "sampling/createMessage", "params": {"tools": []}}}
+        )
 
 
 @pytest.mark.parametrize("version", VERSIONS)

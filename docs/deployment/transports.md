@@ -41,7 +41,8 @@ something to send before its result -- progress, log messages, or a question.
 
 ### Concurrent batches
 
-`Endpoint` and `SseEndpoint` accept `batch_concurrency`, a positive integer.
+`Endpoint`, `SseEndpoint`, `run_stdio` and `serve_stdio` accept
+`batch_concurrency`, a positive integer.
 The default, `4`, lets up to four batch items run concurrently while their
 handlers await I/O:
 
@@ -52,10 +53,9 @@ endpoint = Endpoint(registry, batch_concurrency=4)
 
 The limit applies separately to each batch, not to all requests on the endpoint.
 It does not create threads or make blocking handler code run in parallel.
-Only the `2025-03-26` revision accepts JSON-RPC batch arrays; other revisions
-still reject them. Single-message requests and stdio behavior do not change.
+Only the `2025-03-26` revision accepts JSON-RPC batch arrays.
 
-Streamable HTTP returns the response array in request order after all items
+Streamable HTTP and stdio return the response array in request order after all items
 finish. Notifications have no response entries. Invalid items and handler
 errors do not prevent other items from running. With HTTP+SSE, replies travel
 on the existing stream and can arrive in completion order; match them by `id`.
@@ -332,9 +332,11 @@ client for its whole life, so its capabilities and log level need no session to
 be remembered in.
 
 What stdio does not have is a second channel. A revision that reads
-notifications on a separate stream cannot do so here. Use individual requests:
-the stdio server decodes `2025-03-26` batch input but emits separate response
-lines, not a batch response array.
+notifications on a separate stream cannot do so here. On `2025-03-26`, send
+one batch array per line. The server returns one array in input order.
+Use `run_stdio(registry, batch_concurrency=1)` to run the items in sequence.
+The client can cancel a queued or active request while the batch runs.
+Notifications produce no reply.
 
 Cancellation differs too: HTTP closes the response stream, stdio sends
 `notifications/cancelled`.
@@ -407,6 +409,6 @@ it out otherwise.
 | Locally-installed servers | sometimes | usually |
 | `subscriptions/listen` | yes | yes |
 | `GET` notification stream | yes | no second channel |
-| Batching on `2025-03-26` | yes | no |
+| Batching on `2025-03-26` | yes | yes |
 | HTTP+SSE for `2024-11-05` | `SseEndpoint`, opt-in | not applicable |
 | Several calls at once | yes | only where one can be asked something |

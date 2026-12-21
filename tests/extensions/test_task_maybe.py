@@ -152,6 +152,7 @@ async def test_a_client_with_the_task_tools_gets_the_result_or_a_handle(version)
 
             now = await client.call_tool("draft", {"pages": 2})
             assert now.structured_content == {"pages": 2}
+            assert client.task(now) is None
 
             handle = await client.call_tool("draft", {"pages": 5})
             assert "mcp_task_get" in handle.content[0].text

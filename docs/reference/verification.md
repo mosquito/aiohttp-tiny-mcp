@@ -26,7 +26,8 @@ extensions. Executable documentation examples run in the same test suite.
 
 Cross-adapter, the same registry called through every revision produces
 semantically equivalent results, and batch input is accepted by exactly the
-adapters that allow it.
+adapters that allow it. On `2025-03-26`, stdio and Streamable HTTP return
+one array per batch. A batch of notifications has no response.
 
 ## Our client against our server
 
@@ -74,6 +75,26 @@ made the difference visible in the first place -- an SSE `data:` line with no
 payload, which the SDK writes to prime a stream and this package's client read
 as JSON.
 
+## Official server conformance suite
+
+The [conformance job](https://github.com/mosquito/aiohttp-tiny-mcp/blob/master/.github/workflows/tests.yml)
+runs the [official suite](https://github.com/modelcontextprotocol/conformance)
+against a local HTTP server on each pull request. It runs the active scenarios
+for `2025-11-25` and `2026-07-28` separately. Each revision has a list of
+expected failures in `tests/protocol/conformance/`. A new failure or a pass
+on that list fails the job. The artifacts contain the individual checks.
+
+To run the same checks locally, install Node.js with `npx` and select a revision.
+
+```bash
+uv run --locked --no-dev tests/protocol/conformance/server.py 2025-11-25
+uv run --locked --no-dev tests/protocol/conformance/server.py 2026-07-28
+```
+
+The Python script starts the server on a free loopback port and stops it
+when the suite exits. It writes reports to `build/conformance/<revision>/` and
+returns the exit code of the suite.
+
 ## The documentation
 
 The executable Python examples run under
@@ -107,18 +128,14 @@ uv run sphinx-build -W --keep-going -b html docs docs/_build
 **Roots.** The `file://` model does not provide access to a remote client's
 filesystem. See [why roots are omitted](parity.md#deliberate-omissions).
 
-**Batch response envelopes over stdio.** `2025-03-26` batch input is decoded,
-but stdio emits individual response lines rather than one response array.
-Use individual requests over stdio. Streamable HTTP supports batch envelopes
-for that revision.
-
 **A built-in MCP Apps implementation.** The generic extension API and the
 Skills loader are available; see [Extensions and skills](../guide/extensions.md).
 That API does not implement MCP Apps rendering.
 
-**Parts of the Tasks extension.** [Tasks](../guide/tasks.md) have creation,
-polling and cancellation. Input for a task in progress (`tasks/update`), task
-notifications, and the experimental Tasks of `2025-11-25` are not implemented.
+**Parts of the Tasks extension.** Clients can create, poll and cancel tasks
+and [listen for task changes](../guide/tasks.md#listen-for-the-state-of-a-task).
+Clients can also [answer task questions](../guide/tasks.md#ask-a-question-during-a-task).
+The experimental Tasks of `2025-11-25` are not implemented.
 
 **Inbound progress notifications.** The server emits `notifications/progress`
 and never consumes one. A client reports progress only against a request that
@@ -133,10 +150,8 @@ is `notifications/cancelled`, which stdio handles before adapter dispatch.
 `tests/extensions/test_extensions.py` checks method dispatch over HTTP and stdio,
 dependency cleanup, metadata checks, and registration conflicts.
 `tests/extensions/test_skills.py` checks file bytes against manifests, nested
-skills, pagination, startup validation, and snapshots.
-
-The optional directory-reading feature of Skills is not implemented or
-advertised. Skills use `skills/list`, `skills/get`, and `resources/read`.
+skills, pagination, startup validation, and snapshots. It also checks that
+`resources/directory/read` lists only direct children in the snapshot.
 
 `tests/extensions/test_extension_forms.py` checks, on every revision, that a
 method is callable by its name, that a resource keeps its declared address, and

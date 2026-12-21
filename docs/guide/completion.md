@@ -1,8 +1,8 @@
 # Completion
 
-Completion suggests values for something a person is filling in: an argument of
-a prompt, or a variable of a resource template. It exists so that picking one
-is not typing blind.
+Argument completion suggests values for a prompt argument or a resource
+template variable. To ask the client's model for a reply, use
+[`ex.completion()` for sampling](asking.md#completions-asking-the-clients-model).
 
 One handler serves every completion request on the server. It is told what is
 being completed and what has been typed so far, and returns what fits.

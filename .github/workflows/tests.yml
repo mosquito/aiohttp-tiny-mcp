@@ -10,6 +10,30 @@ env:
   FORCE_COLOR: "1"
 
 jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: ["2025-11-25", "2026-07-28"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Run the official server suite
+        run: uv run --locked --no-dev tests/protocol/conformance/server.py ${{ matrix.revision }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: conformance-${{ matrix.revision }}
+          path: build/conformance/${{ matrix.revision }}
+
   test:
     runs-on: ubuntu-latest
     strategy:

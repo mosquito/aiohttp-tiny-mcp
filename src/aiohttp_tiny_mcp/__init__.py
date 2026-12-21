@@ -16,7 +16,7 @@ from .auth import (
     Unauthorized,
     principal_from_claims,
 )
-from .client.base import ClientError, CompletionProvider, Elicitor, TransportError
+from .client.base import ClientError, ClientTask, CompletionProvider, Elicitor, TransportError
 from .client.callback import OAuthCallback
 from .client.http import Client
 from .client.loopback import LoopbackCallback
@@ -57,9 +57,12 @@ from .protocol.models import (
     ResourceLink,
     TaskHandle,
     TaskMaybe,
+    TaskState,
     TaskStatus,
     TextContent,
     TextResourceContents,
+    ToolResultContent,
+    ToolUseContent,
 )
 from .protocol.schema import Text
 from .protocol.selection import AdapterSet
@@ -96,6 +99,7 @@ __all__ = [
     "CallToolResult",
     "Client",
     "ClientError",
+    "ClientTask",
     "Completion",
     "CompletionMessage",
     "CompletionProvider",
@@ -142,10 +146,13 @@ __all__ = [
     "TokenVerifier",
     "TaskHandle",
     "TaskMaybe",
+    "TaskState",
     "TaskStatus",
     "Text",
     "TextContent",
     "TextResourceContents",
+    "ToolResultContent",
+    "ToolUseContent",
     "TransportError",
     "Unauthorized",
     "Value",

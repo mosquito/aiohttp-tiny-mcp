@@ -10,11 +10,18 @@ from aiohttp_tiny_mcp.protocol.core import Failure, FailureKind, Rejected
 from aiohttp_tiny_mcp.protocol.models import Hint, Model
 from aiohttp_tiny_mcp.server.exchange import Exchange
 from aiohttp_tiny_mcp.server.extension_tools import declares
-from aiohttp_tiny_mcp.server.task_records import TaskNotFound, TaskRecord, TaskRecords, positive
+from aiohttp_tiny_mcp.server.task_records import (
+    TaskContext,
+    TaskNotFound,
+    TaskRecord,
+    TaskRecords,
+    positive,
+)
 from aiohttp_tiny_mcp.server.task_tools import (
     TASKS_EXTENSION,
     mcp_task_cancel,
     mcp_task_get,
+    mcp_task_update,
     owner_of,
 )
 from aiohttp_tiny_mcp.storage.namespaces import namespace
@@ -26,6 +33,22 @@ TASK_NOTIFICATION = "notifications/tasks"
 
 class TaskParams(Model):
     task_id: str
+
+
+class UpdateParams(TaskParams):
+    input_responses: dict[str, dict[str, Any]]
+
+
+async def update_task(args: UpdateParams, ex: Exchange) -> ExtensionResult:
+    """Give the task one or more answers and acknowledge the update."""
+    require_declaration(ex)
+    try:
+        await ex.registry.tasks.update(args.task_id, owner_of(ex), args.input_responses)
+    except TaskNotFound:
+        raise not_found(args.task_id) from None
+    except ValueError:
+        raise Rejected(Failure(FailureKind.INVALID_PARAMS, "Invalid task input.")) from None
+    return ExtensionResult()
 
 
 def require_declaration(ex: Exchange) -> None:
@@ -86,7 +109,7 @@ class Tasks(Extension):
     it, the records go to the session store of the registry. A record stays
     for `retention` seconds after its last write. `poll_interval` is the
     interval that the client gets as advice. `max_wait` is the longest wait of
-    one `mcp_task_get` call. `tools` installs the tools `mcp_task_get` and
+    one `mcp_task_get` call. `tools` installs `mcp_task_get`, `mcp_task_update` and
     `mcp_task_cancel` for clients without native Tasks.
     """
 
@@ -106,10 +129,12 @@ class Tasks(Extension):
         self.poll_interval = positive("poll_interval", poll_interval)
         self.max_wait = positive("max_wait", max_wait)
         self.method("tasks/get", get_task)
+        self.method("tasks/update", update_task)
         self.method("tasks/cancel", cancel_task)
         self.notification(TASK_NOTIFICATION, topic="taskId", listen="taskIds", accept=accept_tasks)
         if tools:
             self.tool(mcp_task_get, annotations=Hint.READ_ONLY, icons=[Icons.HOURGLASS_HALF])
+            self.tool(mcp_task_update, icons=[Icons.COMMENTS])
             self.tool(mcp_task_cancel, icons=[Icons.XMARK])
 
     def attach(self, registry: Any) -> None:
@@ -130,4 +155,4 @@ class Tasks(Extension):
         )
 
 
-__all__ = ["TASKS_EXTENSION", "TASK_NOTIFICATION", "Tasks"]
+__all__ = ["TASKS_EXTENSION", "TASK_NOTIFICATION", "TaskContext", "Tasks"]
