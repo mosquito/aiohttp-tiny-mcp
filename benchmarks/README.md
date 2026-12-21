@@ -106,14 +106,17 @@ per row and the latency percentiles from that round.
 Both clients used MCP `2025-11-25` on both servers. This separate run
 used commit `0086cf7` on the same VM with kernel `7.3.8-arch1-1` and
 the package versions listed above. Each round measured 100 serial
-traversals per row. All times cover a complete traversal of 400 items.
+traversals of four `tools/call` requests each. The count includes 400
+timed calls per round across three rounds. It excludes the initial check
+and warmup. Multiply the rounded traversal rate by four to estimate
+calls per second. All times cover a complete traversal of 400 items.
 
-| Server | Client | Traversals/s | Mean (ms) | p50 (ms) | p95 (ms) | p99 (ms) |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| aiohttp-tiny-mcp | `iter_tool()` | 1030 | 0.96 | 0.93 | 1.25 | 1.69 |
-| aiohttp-tiny-mcp | SDK `call_tool()` loop | 270 | 3.68 | 3.59 | 4.28 | 4.59 |
-| SDK stateless | `iter_tool()` | 233 | 4.07 | 3.96 | 4.63 | 6.05 |
-| SDK stateless | SDK `call_tool()` loop | 114 | 8.73 | 8.14 | 11.10 | 30.32 |
+| Server | Client | Timed calls | Traversals/s | Approx. calls/s | Mean (ms) | p50 (ms) | p95 (ms) | p99 (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| aiohttp-tiny-mcp | `iter_tool()` | 1200 | 1030 | 4120 | 0.96 | 0.93 | 1.25 | 1.69 |
+| aiohttp-tiny-mcp | SDK `call_tool()` loop | 1200 | 270 | 1080 | 3.68 | 3.59 | 4.28 | 4.59 |
+| SDK stateless | `iter_tool()` | 1200 | 233 | 932 | 4.07 | 3.96 | 4.63 | 6.05 |
+| SDK stateless | SDK `call_tool()` loop | 1200 | 114 | 456 | 8.73 | 8.14 | 11.10 | 30.32 |
 
 ### Server, add (model result)
 
