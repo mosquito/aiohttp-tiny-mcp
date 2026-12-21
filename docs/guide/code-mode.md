@@ -813,6 +813,7 @@ Call `sandbox.budget()` to inspect configured limits. Set these options on `Code
 | `max_calls` | 1024 | MCP operations, application functions and all `sandbox` calls per program |
 | `max_suspensions` | Automatic | Host calls, future resolutions and other Monty events per program |
 | `concurrency` | 8 | Concurrent calls in a program |
+| `user_concurrency` | 4 | Programs of one authenticated identity that run at the same time, in each server process |
 | `timeout` | 60 s | Time in the worker queue, the program and host calls. The timer stops for user input. |
 | `turn_timeout` | 0.5 s | Computation between two host calls. Host calls and user input do not count. |
 | `memory_limit` | 64 MiB | Interpreter allocations |
@@ -843,12 +844,16 @@ than `timeout` has the effect of `timeout`. The limit applies to each program,
 so it is the same on one server process, on several processes and on several
 hosts.
 
-With the built-in pool, each authenticated identity can use up to
-`max(1, max_processes - 1)` workers at a time. A second caller can use the
-remaining worker. For a supplied pool, the application controls access to
-workers. Code Mode cannot determine the pool size for `sandbox.budget()`.
-Anonymous requests share the pool without an identity limit. With one worker,
-other callers wait until the current program finishes or pauses for input.
+`user_concurrency` limits the programs of one authenticated identity that
+run at the same time, with any pool. Another program of that identity waits
+for a place within its `timeout`, so programs of other callers can use the
+other workers. A program that is saved while it waits for user input gives
+its place back.
+Anonymous requests have no reliable identity, so this limit does not apply
+to them. The count is kept in each server process: with several processes
+or hosts, an identity can run `user_concurrency` programs in each of them.
+Code Mode cannot determine the pool size of a supplied pool for
+`sandbox.budget()`.
 
 Each program gets a fresh session. The interpreter uses the same time limit
 as the program. Positive sleep durations are disabled. The recursion depth

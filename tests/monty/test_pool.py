@@ -4,7 +4,7 @@ import signal
 
 import pytest
 
-from aiohttp_tiny_mcp import Registry
+from aiohttp_tiny_mcp import Authorization, Principal, Registry, StaticVerifier
 from aiohttp_tiny_mcp.testing import connect, over_http
 
 monty = pytest.importorskip("pydantic_monty")
@@ -142,7 +142,7 @@ async def test_queue_and_cancellation():
 
 
 async def test_another_principal_can_use_the_pool():
-    registry = server(max_processes=2, timeout=2)
+    registry = server(max_processes=2, timeout=2, user_concurrency=1)
     runtime = registry.code_mode
 
     async def checkout(identity):
@@ -187,3 +187,76 @@ async def test_worker_failure():
             assert await replacement.feed_run("6*7") == 42
     finally:
         await registry.aclose()
+
+
+async def test_user_concurrency():
+    mode = CodeMode(max_processes=4, timeout=2, user_concurrency=2)
+    registry = Registry("test", "1", extensions=[mode])
+    runtime = registry.code_mode
+    assert mode.limits.budget()["user_concurrency"] == 2
+    assert CodeMode().limits.user_concurrency == 4
+
+    async def third():
+        async with runtime.session(identity="alice") as session:
+            return await session.feed_run("6*7")
+
+    async with connect(registry):
+        async with runtime.session(identity="alice"), runtime.session(identity="alice"):
+            task = asyncio.create_task(third())
+            await asyncio.sleep(0.1)
+            assert not task.done()
+        assert await task == 42
+
+
+async def test_user_concurrency_without_principal():
+    registry = server(max_processes=3, timeout=2, user_concurrency=1)
+    runtime = registry.code_mode
+    async with connect(registry):
+        async with runtime.session(), runtime.session(), runtime.session() as third:
+            assert await third.feed_run("6*7") == 42
+        assert not runtime.slots
+
+
+async def test_user_concurrency_with_application_pool():
+    pool = monty.AsyncMonty(max_processes=2)
+    registry = server(pool=pool, pool_owner=True, timeout=1, user_concurrency=1)
+    runtime = registry.code_mode
+    try:
+        async with runtime.session(identity="alice"):
+            with pytest.raises(TimeoutError):
+                async with runtime.session(
+                    identity="alice", deadline=asyncio.get_running_loop().time() + 0.2
+                ):
+                    pass
+            async with runtime.session(identity="bob") as other:
+                assert await other.feed_run("6*7") == 42
+    finally:
+        await registry.aclose()
+
+
+async def test_user_concurrency_waits_within_timeout():
+    auth = Authorization(
+        verifier=StaticVerifier(
+            {"alice": Principal(subject="alice"), "bob": Principal(subject="bob")}
+        ),
+        resource="https://example.org/mcp",
+    )
+    registry = Registry(
+        "test", "1", auth=auth, extensions=[CodeMode(timeout=1, user_concurrency=1)]
+    )
+
+    async def run(user):
+        async with over_http(registry, headers={"Authorization": "Bearer " + user}) as client:
+            return await client.call_tool("code_mode", {"code": "6*7"})
+
+    async with connect(registry):
+        # Hold the only place of alice, as a running program does.
+        hold = registry.code_mode.session(
+            identity=Principal(subject="alice").identity,
+            deadline=asyncio.get_running_loop().time() + 30,
+        )
+        async with hold:
+            assert (await run("bob")).structured_content == 42
+            waiting = await run("alice")
+            assert waiting.is_error and "timed out" in waiting.content[0].text
+        assert (await run("alice")).structured_content == 42

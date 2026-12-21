@@ -28,6 +28,7 @@ class Limits(BaseModel):
     max_calls: PositiveInt
     max_suspensions: PositiveInt | None
     concurrency: PositiveInt
+    user_concurrency: PositiveInt
     timeout: PositiveFloat
     turn_timeout: PositiveFloat
     memory_limit: PositiveInt
@@ -97,6 +98,7 @@ class CodeMode(Extension):
         max_calls: int = 1024,
         max_suspensions: int | None = None,
         concurrency: int = 8,
+        user_concurrency: int = 4,
         timeout: float = 60.0,
         turn_timeout: float = 0.5,
         memory_limit: int = 64 * 1024 * 1024,
@@ -127,6 +129,7 @@ class CodeMode(Extension):
             max_calls=max_calls,
             max_suspensions=max_suspensions,
             concurrency=concurrency,
+            user_concurrency=user_concurrency,
             timeout=timeout,
             turn_timeout=turn_timeout,
             memory_limit=memory_limit,
@@ -163,6 +166,7 @@ class CodeMode(Extension):
             registry.request_state,
             pool=self.pool,
             pool_owner=self.pool_owner,
+            user_concurrency=self.limits.user_concurrency,
         )
 
     async def run(self, ex: Exchange, program_id: str, execute: Execute) -> Any:

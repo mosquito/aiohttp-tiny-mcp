@@ -72,10 +72,12 @@ class Runtime:
         *,
         pool: monty.AsyncMonty | None,
         pool_owner: bool,
+        user_concurrency: int,
     ) -> None:
         self.states = SnapshotStates(states.store, min(states.ttl_seconds, 60))
         self.addresses = addresses
         self.max_processes = max_processes
+        self.user_concurrency = user_concurrency
         self.timeout = timeout
         self.supplied_pool = pool
         self.pool_owner = pool_owner
@@ -114,13 +116,14 @@ class Runtime:
     ) -> AsyncGenerator[monty.AsyncMontySession, None]:
         if sys.version_info < (3, 11):
             raise RuntimeError("Code Mode requires Python 3.11 or later.")
-        # Leave one worker for another principal when the pool has capacity.
+        # Limit the programs of one principal in this process, whoever owns the pool.
+        # A caller without a principal has no reliable identity and gets no limit.
         gate = (
             self.slots.setdefault(
                 (asyncio.get_running_loop(), identity),
-                asyncio.Semaphore(max(1, self.max_processes - 1)),
+                asyncio.Semaphore(self.user_concurrency),
             )
-            if identity is not None and self.max_processes is not None and pool is None
+            if identity is not None
             else nullcontext()
         )
         if deadline is None:
