@@ -62,10 +62,10 @@ rows = await asyncio.gather(tools.read(sensor="north"), tools.read(sensor="south
   Await a result before you pass it to another call.
 - Pass tool arguments by name. For an exact name, use
   `await tools.call("find-item", key="a")`.
-- Group independent calls with `asyncio.gather`. Give it positional
-  arguments only. If one failed call must not stop the others, make tasks
-  with `asyncio.create_task`, use `await asyncio.wait(tasks)`, and read
-  `task.exception()` and `task.result()`.
+- Use `asyncio.gather` with positional arguments only for independent calls.
+  To keep results when a call fails, use `asyncio.create_task` for each
+  call, then `await asyncio.wait(tasks)`. Read `task.result()` only if
+  `task.exception()` is `None`.
 - A tool gives structured data if available. Otherwise one text block gives
   a string, one other block gives an object, and no or many blocks give a list.
 - Use `r = await resources.read("data://item/a")` after `import resources`.
@@ -76,13 +76,13 @@ rows = await asyncio.gather(tools.read(sensor="north"), tools.read(sensor="south
 ## Read pages
 
 Prefer paged tools for large results. For `Cursor[T]`, use
-`cursor = await tools.orders(...)`. This makes a cursor and does not call the
-tool. Each `await cursor.next()` reads one page. Stop at `None`. An empty list
-is a page. `for page in cursor:` reads the same pages, one per iteration.
-Keep only a summary of each page.
-`await cursor.take(n)` gives at most `n` items and reads only the pages it needs.
-`await cursor.fetch_all()` gives all remaining items in one list. Use it only
-if they fit in memory.
+`cursor = await tools.orders(...)`. This does not call the tool.
+Use `for page in cursor:` and keep only a summary of each page.
+Inside `asyncio.gather` or while other calls run, use
+`await cursor.next()` instead. Stop at `None`. An empty list is a page.
+
+`await cursor.take(n)` reads only the pages needed for up to `n` items.
+Use `await cursor.fetch_all()` only if all remaining items fit in memory.
 
 To continue in a later program, return `cursor.next_cursor`. If it is not
 `None`, pass it as `cursor` with the same filters.
