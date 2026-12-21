@@ -182,7 +182,7 @@ message, cancelled = await asyncio.gather(wait(), first.cancel())
 
 
 @pytest.mark.parametrize(
-    "case", ["filter", "middleware", "owner", "namespace", "altered", "fake", "copy", "raw"]
+    "case", ["filter", "middleware", "owner", "namespace", "altered", "fake", "raw"]
 )
 async def test_unauthorized_cancellation(run_code, case):
     async def guard(ex, handler):
@@ -200,12 +200,9 @@ import tools
 from tasks import Job
 job = await tools.start(name={case!r})
 if {case!r} == "altered":
-    second = await tools.start()
-    job.reference = second.reference
+    job.id = {other.id!r}
 if {case!r} == "fake":
-    job = Job({other.id!r})
-if {case!r} == "copy":
-    job = Job(job.reference)
+    job = Job(id={other.id!r})
 try:
     if {case!r} == "raw":
         import _jobs
@@ -334,16 +331,78 @@ errors
     assert first == second and message in first
 
 
-async def test_task_id_is_not_a_job_reference(run_code):
+async def test_task_without_an_issuing_tool_is_unavailable(run_code):
     registry = Registry("test", "1", extensions=[Tasks(), CodeMode()])
     reports(registry, [])
     other = await registry.tasks.open()
     await registry.tasks.set_result(other.id, "unrelated")
     code = f"""
 from tasks import Job
-await Job({other.id!r}).wait()
+await Job(id={other.id!r}).wait()
 """
     assert "Job unavailable." in await run_code(registry, code, error=True)
+
+
+@pytest.mark.parametrize("native", [True, False])
+async def test_restore_jobs_in_a_new_program_on_another_node(native):
+    store = MemorySessionStore()
+    ids = []
+
+    def node():
+        registry = Registry(
+            "test", "1", extensions=[Tasks(store=store, tools=not native), CodeMode(max_calls=2)]
+        )
+        queue(registry, ids)
+        return registry
+
+    extensions = {TASKS_EXTENSION: {}} if native else {}
+    first = node()
+    async with (
+        serving(first) as url,
+        Client(url, pick("2026-07-28"), extensions=extensions) as client,
+    ):
+        code = """
+import tools
+first = await tools.start()
+second = await tools.start()
+[first.id, second.id]
+"""
+        reply = await client.call_tool("code_mode", {"code": code})
+        assert reply.structured_content == ids
+        ready, pending = reply.structured_content
+        assert await first.tasks.set_result(ready, "done")
+
+    second = node()
+    code = f"""
+from tasks import Job
+job = Job(id={ready!r})
+await Job(id={pending!r}).cancel()
+[await job.wait(), await Job(id=job.id).wait()]
+"""
+    async with (
+        serving(second) as url,
+        Client(url, pick("2026-07-28"), extensions=extensions) as client,
+    ):
+        result = await client.call_tool("code_mode", {"code": code})
+        assert result.structured_content == ["done", "done"]
+        assert (await second.tasks.read(pending)).status == TaskStatus.CANCELLED
+        assert ids == [ready, pending]
+
+
+async def test_restore_respects_current_tool_filter(run_code):
+    store = MemorySessionStore()
+    ids = []
+    first = Registry("test", "1", extensions=[Tasks(store=store), CodeMode()])
+    queue(first, ids)
+    task_id = await run_code(first, "import tools\njob = await tools.start()\njob.id")
+    mode = CodeMode(tools={"build", "mcp_task_get", "mcp_task_cancel"})
+    second = Registry("test", "1", extensions=[Tasks(store=store), mode])
+    queue(second, ids)
+    reports(second, [])
+    for action in ("cancel", "wait"):
+        code = f"from tasks import Job\nawait Job(id={task_id!r}).{action}()"
+        assert "Job unavailable." in await run_code(second, code, error=True)
+    assert (await second.tasks.read(task_id)).status == TaskStatus.WORKING
 
 
 async def test_wait_across_store_reads(run_code):
@@ -443,7 +502,8 @@ except ToolError as exc:
 
 
 @pytest.mark.parametrize("adapter", ["2025-11-25", "2026-07-28"])
-async def test_question_from_inside_a_job(adapter):
+@pytest.mark.parametrize("restore", [False, True])
+async def test_question_from_inside_a_job(adapter, restore):
     registry = Registry("test", "1", extensions=[Tasks(), CodeMode(max_calls=2)])
     starts = []
 
@@ -460,6 +520,10 @@ async def test_question_from_inside_a_job(adapter):
     async with connect(
         registry, adapter=adapter, answers={"Your name": {"name": "Maya"}}
     ) as client:
+        if restore:
+            created = await client.call_tool("confirm", {})
+            task_id = created.structured_content["taskId"]
+            code = f"from tasks import Job\nawait Job(id={task_id!r}).wait()"
         result = await client.call_tool("code_mode", {"code": code})
         assert isinstance(result, CallToolResult) and result.structured_content == "Maya"
         assert starts == [1]

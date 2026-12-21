@@ -78,6 +78,7 @@ class TaskRecord:
     error: Mapping[str, Any] | None = None
     requests: dict[str, InputRequest] = field(default_factory=dict)
     responses: dict[str, Mapping[str, Any]] = field(default_factory=dict)
+    tool: str | None = None
 
     @property
     def ttl_ms(self) -> int:
@@ -114,6 +115,7 @@ class TaskRecord:
             "updated": self.updated,
             "owner": self.owner,
             "namespace": self.namespace,
+            "tool": self.tool,
             "result": self.result,
             "error": self.error,
             "requests": self.requests,
@@ -177,13 +179,14 @@ class TaskRecords:
             poll_interval=self.poll_interval,
             owner=data.get("owner"),
             namespace=data.get("namespace"),
+            tool=data.get("tool"),
             result=data.get("result"),
             error=data.get("error"),
             requests=data.get("requests", {}),
             responses=data.get("responses", {}),
         )
 
-    async def open(self, owner: str | None = None) -> TaskRecord:
+    async def open(self, owner: str | None = None, *, tool: str | None = None) -> TaskRecord:
         """Create a task in the `working` state for this owner.
 
         The record is readable when this returns. Without an owner, each caller
@@ -201,6 +204,7 @@ class TaskRecords:
             poll_interval=self.poll_interval,
             owner=owner,
             namespace=current(),
+            tool=tool,
         )
         created = await self.store.create(
             self.key(task_id), record.data(), ttl_seconds=self.ttl_seconds

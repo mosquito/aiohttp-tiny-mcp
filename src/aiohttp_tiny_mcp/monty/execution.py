@@ -24,7 +24,6 @@ class Checkpoint(BaseModel):
     model_config = ConfigDict(ser_json_bytes="base64", val_json_bytes="base64", allow_inf_nan=False)
     snapshot: bytes
     pending: dict[int, NeedsInput]
-    jobs: dict[str, tuple[str, str]]
     remaining: NonNegativeInt
     seconds: PositiveFloat
 
@@ -68,10 +67,7 @@ async def restore(ex: Exchange, bindings: Bindings) -> Checkpoint | None:
         )
         saved = Checkpoint.model_validate({**ex.state["checkpoint"], "snapshot": raw})
         for pending in saved.pending.values():
-            if isinstance(pending.state, str):
-                if pending.state not in saved.jobs:
-                    raise invalid
-            else:
+            if not isinstance(pending.state, str):
                 PendingCall.model_validate(pending.state).parameters()
     except (KeyError, TypeError, ValueError, EOFError, OSError, zlib.error):
         raise invalid from None
@@ -152,7 +148,6 @@ async def execute(
             else:
                 assert resume is not None
                 bindings.remaining = checkpoint.remaining
-                bindings.jobs = checkpoint.jobs
                 try:
                     step = await session.load_snapshot(
                         checkpoint.snapshot, os=bindings.handle_os, print_callback=lambda *_: None
@@ -175,7 +170,6 @@ async def execute(
                         return Checkpoint(
                             snapshot=step.dump(),
                             pending=waiting,
-                            jobs=bindings.jobs,
                             remaining=bindings.remaining,
                             seconds=deadline - clock(),
                         )

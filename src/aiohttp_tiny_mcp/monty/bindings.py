@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import secrets
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
@@ -36,34 +35,25 @@ TASKS_MODULE = """
 import asyncio
 import _jobs
 
-issued = {}
+pending = {}
 
 class Job:
-    def __init__(self, reference):
-        self.reference = reference
-        self.pending = None
-
-    def check(self):
-        if not isinstance(self.reference, str) or issued.get(self.reference) is not self:
+    def __init__(self, id):
+        if not isinstance(id, str) or not id:
             raise RuntimeError("Job unavailable.")
+        self.id = id
 
     async def wait(self):
-        self.check()
-        if self.pending is None:
-            self.pending = asyncio.create_task(_jobs.wait(self.reference))
-        return await self.pending
+        if self.id not in pending:
+            pending[self.id] = asyncio.create_task(_jobs.wait(self.id))
+        return await pending[self.id]
 
     async def cancel(self):
-        self.check()
-        return await _jobs.cancel(self.reference)
+        return await _jobs.cancel(self.id)
 
 def unpack(pair):
-    ref, value = pair
-    if ref is None:
-        return value
-    job = Job(ref)
-    issued[ref] = job
-    return job
+    task_id, value = pair
+    return value if task_id is None else Job(id=task_id)
 """
 
 
@@ -87,22 +77,12 @@ class Bindings:
         self.ops = Operations(parent, mode.tool_names)
         self.remaining = mode.limits.max_calls
         self.slots = asyncio.Semaphore(mode.limits.concurrency)
-        self.tools = {
-            name: spec
-            for name, spec in self.ops.tools().items()
-            if mode.tool_names is None or name in mode.tool_names
-        }
+        self.tools = self.ops.tools
         self.tool_functions = {key: self.bind(key) for key in self.tools if attribute(key)}
         self.tool_functions["call"] = self.call
-        self.job_tools = {
-            name
-            for name, tool in self.tools.items()
-            if self.ops.forms.available and (tool.task or tool.task_optional)
-        }
-        self.has_jobs = bool(self.job_tools)
+        self.has_jobs = bool(self.ops.job_tools)
         self.can_cancel = self.ops.forms.native or "mcp_task_cancel" in self.tools
         self.can_update = self.ops.forms.native or "mcp_task_update" in self.tools
-        self.jobs: dict[str, tuple[str, str]] = {}
 
     def count_call(self) -> None:
         if not self.remaining:
@@ -140,7 +120,7 @@ class Bindings:
     async def resume(self, key: int, pending: NeedsInput) -> Any:
         parent = self.ops.parent.call
         if isinstance(pending.state, str):
-            ref = pending.state
+            task_id = pending.state
             if not self.can_update:
                 raise RuntimeError("Job input unavailable.")
             replies = {}
@@ -150,13 +130,13 @@ class Bindings:
                 replies[name] = {"action": action.value}
                 if action is AnswerAction.ACCEPT:
                     replies[name]["content"] = parent.answers[wire]
-            update = TaskUpdate(task_id=self.task_id(ref), input_responses=replies)
+            update = TaskUpdate(task_id=task_id, input_responses=replies)
 
             async def submit():
                 return tool_value(await self.ops.invoke(update))
 
             await self.run(replies, submit, resuming=True)
-            return await self.poll(ref)
+            return await self.poll(task_id)
         previous = PendingCall.model_validate(pending.state)
         for name in pending.requests:
             wire = f"{key}:{name}"
@@ -187,57 +167,50 @@ class Bindings:
                 raise RuntimeError("Prompt unavailable.")
             arguments = [params.name, params.arguments]
 
-        ref: str | None = None
+        task_id: str | None = None
 
         async def invoke() -> Any:
-            nonlocal ref
+            nonlocal task_id
             result = await self.ops.invoke(params, previous)
             if isinstance(params, CallToolParams) and isinstance(result, TaskHandle):
-                if params.name not in self.job_tools:
+                if params.name not in self.ops.job_tools:
                     raise RuntimeError("Job unavailable.")
-                ref = secrets.token_urlsafe(16)
-                self.jobs[ref] = (params.name, result.task_id)
+                task_id = result.task_id
                 return None
             return tool_value(result)
 
         value = await self.run(arguments, invoke, resuming=previous is not None)
         if self.has_jobs and isinstance(params, CallToolParams):
-            return ref, value
+            return task_id, value
         return value
 
-    def task_id(self, ref: str) -> str:
-        job = self.jobs.get(ref) if isinstance(ref, str) else None
-        if job is None or job[0] not in self.job_tools:
-            raise RuntimeError("Job unavailable.")
-        return job[1]
-
-    async def wait(self, ref: str) -> Any:
+    async def wait(self, task_id: str) -> Any:
         self.count_call()
-        return await self.poll(ref)
+        return await self.poll(task_id)
 
-    async def poll(self, ref: str) -> Any:
+    async def poll(self, task_id: str) -> Any:
         async def read() -> Any:
-            args = TaskGet(task_id=self.task_id(ref), wait=WAIT_STEP)
+            args = TaskGet(task_id=task_id, wait=WAIT_STEP)
             try:
                 result = await self.ops.invoke(args)
             except NeedInput as exc:
                 if not self.can_update:
                     raise RuntimeError("Job input unavailable.") from None
-                raise NeedInput(exc.requests, ref) from None
+                raise NeedInput(exc.requests, task_id) from None
             return None if isinstance(result, TaskHandle) else tool_value(result)
 
         # Release the slot between reads so a queued call can cancel the job.
-        while (value := await self.run(ref, read, resuming=True)) is None:
+        while (value := await self.run(task_id, read, resuming=True)) is None:
             pass
         return value
 
-    async def cancel(self, ref: str) -> str:
+    async def cancel(self, task_id: str) -> str:
         async def cancel() -> str:
             if not self.can_cancel:
                 raise RuntimeError("Job cancellation unavailable.")
-            return tool_value(await self.ops.invoke(TaskCancel(task_id=self.task_id(ref))))
+            return tool_value(await self.ops.invoke(TaskCancel(task_id=task_id)))
 
-        return await self.run(ref, cancel)
+        return await self.run(task_id, cancel)
 
     def bind(self, name: str) -> Callable[..., Awaitable[Any]]:
         async def call(*args: Any, **kwargs: Any) -> Any:

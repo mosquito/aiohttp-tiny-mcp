@@ -83,32 +83,44 @@ class Operations(Dispatcher):
         if not self.forms.native and allowed is not None and "mcp_task_get" not in allowed:
             self.forms = NO_TASKS
 
-    def tools(self) -> dict[str, ToolSpec]:
         ex = self.parent
         specs = self.registry.tools | extension_tools(self.registry, ex)
-        return {
+        self.tools: dict[str, ToolSpec] = {
             name: spec
             for name, spec in specs.items()
             if name != "code_mode"
+            and (allowed is None or name in allowed)
             and ex.adapter.describe_tool(spec) is not None
             and (not spec.task or self.forms.available)
             and refusal(spec, ex.principal) is None
+        }
+        self.job_tools = {
+            name
+            for name, tool in self.tools.items()
+            if self.forms.available and (tool.task or tool.task_optional)
         }
 
     async def serve(self, ex: Exchange) -> Outcome:
         # Use the normal handlers without the transport's input and resume steps.
         try:
             if isinstance(ex, ChildExchange) and ex.job is not None:
+                # The sandbox can supply any id. Only the store identifies the issuing tool.
+                tasks = self.registry.tasks
+                owner = owner_of(ex)
+                record = await tasks.read(ex.job.task_id, owner)
+                if record.tool not in self.job_tools:
+                    raise TaskNotFound(record.id)
                 if isinstance(ex.job, TaskCancel):
                     return Value(result=CallToolResult.of(await mcp_task_cancel(ex.job, ex)))
                 if isinstance(ex.job, TaskUpdate):
                     return Value(result=CallToolResult.of(await mcp_task_update(ex.job, ex)))
-                record = await self.registry.tasks.wait(ex.job.task_id, owner_of(ex), ex.job.wait)
+                if not record.requests and not record.status.is_final():
+                    record = await tasks.wait(record.id, owner, ex.job.wait)
                 if record.requests:
                     return NeedsInput(record.requests)
                 return Value(result=task_result(record, ex))
             if ex.call.operation is Operation.CALL_TOOL:
-                if ex.call.target not in self.tools():
+                if ex.call.target not in self.tools:
                     return Failure(FailureKind.UNKNOWN_TARGET, "Tool unavailable.")
                 return await self.call_tool(ex, local_tasks=self.forms)
             if ex.call.operation is Operation.READ_RESOURCE:

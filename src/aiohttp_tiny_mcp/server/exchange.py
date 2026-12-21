@@ -342,7 +342,7 @@ class Exchange:
         if not self.task_readable:
             raise RuntimeError("this client cannot read a task: check ex.can_create_task first")
         owner = self.principal.identity if self.principal is not None else None
-        record = await self.registry.tasks.open(owner)
+        record = await self.registry.tasks.open(owner, tool=self.call.target)
         self.run_tasks.append(record.id)
         return record.handle()
 

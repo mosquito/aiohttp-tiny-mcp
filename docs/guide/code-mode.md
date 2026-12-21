@@ -143,10 +143,32 @@ rows = await asyncio.gather(*(job.wait() for job in jobs))
 {"summary": summary, "rows": list(rows)}
 ```
 
-The first wait counts as one call. Repeated waits give the same result
-or `ToolError`. A wait occupies the worker and uses the program timeout.
-The outer `code_mode` call returns the program result. A job belongs to
-one program, including any rounds of user input.
+The first wait for an id in a program counts as one call. Repeated waits
+give the same result or `ToolError`. A wait occupies the worker and uses
+the program timeout.
+
+To continue in a later program, return `job.id` as the last expression.
+This is the same `taskId` that MCP returns. Save the id before a long wait.
+
+```{code-block} python
+import tools
+
+job = await tools.build(name="north")
+job.id
+```
+
+In the next call, use the saved id to wait for the same task.
+
+```{code-block} python
+from tasks import Job
+
+job = Job(id="paste-the-task-id-here")
+await job.wait()
+```
+
+The constructor makes no server call. When you wait or cancel, the server
+checks the task owner, namespace and current access to the original tool.
+An expired task or a task without a recorded tool gives `ToolError`.
 
 To cancel work that you no longer need, call `await job.cancel()`.
 Each request counts as one call. A completed task keeps its result.

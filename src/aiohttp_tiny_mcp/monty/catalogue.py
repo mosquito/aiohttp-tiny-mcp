@@ -166,7 +166,10 @@ class Catalogue:
             ),
         }
         if bindings.has_jobs:
-            modules["tasks"] = "Use from tasks import Job and await job.wait()."
+            modules["tasks"] = (
+                "Use from tasks import Job and await job.wait(). "
+                "Save job.id and restore with Job(id=job_id)."
+            )
             if bindings.can_cancel:
                 modules["tasks"] += " Use await job.cancel() to request cancellation."
         for module, functions in bindings.mode.functions.items():
@@ -199,7 +202,7 @@ class Catalogue:
                 entry["returns"] = "Job"
                 if result:
                     entry["job_result"] = result
-            elif name in bindings.job_tools:
+            elif name in bindings.ops.job_tools:
                 first, newline, definitions = (result or "Any").partition("\n")
                 entry["returns"] = f"{first} | Job{newline}{definitions}"
             elif result:
