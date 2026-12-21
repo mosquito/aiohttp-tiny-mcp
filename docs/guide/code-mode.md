@@ -247,6 +247,23 @@ while (page := await cursor.next()) is not None:
 total
 ```
 
+A `for` loop reads the same pages, one page for each iteration. The loop
+ends after the last page.
+
+```{code-block} python
+import tools
+
+total = 0
+for page in await tools.amounts(site="north"):
+    total += sum(page)
+total
+```
+
+The program stops while the loop reads a page, so a question from the tool
+comes between pages and uses the same resume mechanism. Use the `for` loop
+outside `asyncio.gather` and other concurrent calls: a question on a page
+gives `ToolError` if other calls still run.
+
 To stop early, return `cursor.next_cursor` after the last page you use.
 When the token is present, pass it unchanged with the same filters to
 a new program. The new program uses the current permissions. A question

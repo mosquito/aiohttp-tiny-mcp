@@ -10,6 +10,13 @@ class Cursor:
         # Items that take() read but did not return. They are not in next_cursor.
         self.rest = []
 
+    def keep(self, page):
+        items, token = page
+        self.next_cursor = token
+        self.done = token is None
+        self.arguments["cursor"] = token
+        return items
+
     async def next(self):
         if self.rest:
             items = self.rest
@@ -19,11 +26,22 @@ class Cursor:
             return None
         import _tools  # ty: ignore[import-not-found]
 
-        items, token = await _tools.call(self.name, **self.arguments)
-        self.next_cursor = token
-        self.done = token is None
-        self.arguments["cursor"] = token
-        return items
+        return self.keep(await _tools.call(self.name, **self.arguments))
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        """Give the next page to a for loop. The host reads the page before the loop continues."""
+        if self.rest:
+            items = self.rest
+            self.rest = []
+            return items
+        if self.done:
+            raise StopIteration
+        import _pages  # ty: ignore[import-not-found]
+
+        return self.keep(_pages.read(self.name, **self.arguments))
 
     async def take(self, n):
         """Return at most n items. Keep the other items of the last page for this program."""

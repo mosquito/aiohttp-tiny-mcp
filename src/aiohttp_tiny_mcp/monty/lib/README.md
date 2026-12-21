@@ -8,7 +8,7 @@ a program returns.
 | --- | --- | --- |
 | `uri.py` | `from uri import URL`, to read and build the addresses of resources | no |
 | `tasks.py` | `from tasks import Job`, if a tool can return a task | yes, `_jobs` |
-| `_cursor.py` | none; the generated `tools` module imports it | yes, `_tools` |
+| `_cursor.py` | none; the generated `tools` module imports it | yes, `_tools` and `_pages` |
 
 ## Rules
 
@@ -23,6 +23,10 @@ a program returns.
   generators.
 - A module that imports a host module such as `_tools` or `_jobs` cannot be
   imported on the host.
+- A call to a host module is a coroutine, so only an `async def` can await it.
+  A synchronous method, such as `Cursor.__next__`, can use only a function that
+  `BLOCKING` in `execution.py` names, such as `_pages.read`. The program waits
+  for its result.
 
 ## Tests
 

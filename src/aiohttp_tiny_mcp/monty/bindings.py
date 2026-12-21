@@ -396,6 +396,8 @@ class Bindings:
                 if self.has_jobs
                 else {}
             ),
+            # The program waits for each call of this module. See execution.BLOCKING.
+            "_pages": monty.ExternalModule({"read": self.call}),
             "resources": monty.ExternalModule({"read": self.read}),
             "prompts": monty.ExternalModule({"get": self.get}),
             "sandbox": monty.ExternalModule(

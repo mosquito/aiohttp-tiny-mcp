@@ -18,7 +18,7 @@ async def call(name, **arguments):
 
 @pytest.fixture(scope="module")
 def host_modules():
-    return {"_tools": {"call": call}}
+    return {"_tools": {"call": call}, "_pages": {"read": call}}
 
 
 @pytest.fixture(autouse=True)
@@ -174,3 +174,44 @@ async def test_take_invalid(monty, calls, n):
     with pytest.raises(AssertionError, match=r"^ValueError: Use cursor.take\(n\)"):
         await monty(f"import _cursor\nawait _cursor.Cursor('pages', {{}}).take({n})")
     assert calls == []
+
+
+async def test_for(monty, calls):
+    async def program():
+        import _cursor
+
+        cursor = _cursor.Cursor("pages", {"q": 1})
+        pages = [page for page in cursor]
+        return [pages, cursor.done, cursor.next_cursor, [page for page in cursor]]
+
+    assert await monty(program) == [[[1, 2], [3], []], True, None, []]
+    assert len(calls) == 3
+
+
+async def test_for_after_take_and_break(monty, calls):
+    async def program():
+        import _cursor
+
+        cursor = _cursor.Cursor("pages", {})
+        first = await cursor.take(1)
+        pages = []
+        for page in cursor:
+            pages.append(page)
+            break
+        return [first, pages, await cursor.next(), await cursor.next()]
+
+    assert await monty(program) == [[1], [[2]], [3], []]
+    assert len(calls) == 3
+
+
+async def test_for_error(monty, calls):
+    async def program():
+        import _cursor
+
+        try:
+            for _page in _cursor.Cursor("broken", {}):
+                pass
+        except RuntimeError as exc:
+            return str(exc)
+
+    assert await monty(program) == "The tool failed."

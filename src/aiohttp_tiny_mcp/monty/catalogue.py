@@ -203,7 +203,7 @@ class Catalogue:
             if tool.paged:
                 entry["returns"] = result or "Cursor[Any]"
                 entry["cursor"] = (
-                    "await cursor.next() -> list[T] | None, "
+                    "await cursor.next() -> list[T] | None, for page in cursor, "
                     "await cursor.take(n) -> list[T], "
                     "await cursor.fetch_all() -> list[T], cursor.next_cursor"
                 )
