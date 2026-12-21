@@ -45,5 +45,8 @@ the text with an f-string to put the values of a case in it. A program that
 fails raises `AssertionError` with the error text. All tests of a module
 share one Code Mode server, which the `monty_env` fixture starts.
 
-A module that calls the host has no file there. Add it to `HOST_BOUND` in
-`tests/monty/test_lib.py` and cover it with Code Mode tests.
+A module that calls the host, such as `_tools` or `_jobs`, gets fake host
+functions. Override the `host_modules` fixture in the test module. It maps
+each host module name to a mapping of function names and async functions.
+The sandbox code runs as usual and calls the fakes. See `test__cursor.py`
+and `test_tasks.py`.

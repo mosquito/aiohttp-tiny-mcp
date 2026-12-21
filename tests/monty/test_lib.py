@@ -9,13 +9,11 @@ from aiohttp_tiny_mcp.monty import CodeMode  # noqa: E402
 from aiohttp_tiny_mcp.monty.lib import DESCRIPTIONS, SOURCES  # noqa: E402
 
 TESTS = Path(__file__).parent / "lib"
-# These modules call the host. test_jobs.py and test_paged_tools.py cover them.
-HOST_BOUND = {"tasks", "_cursor"}
 
 
 def test_each_module_has_tests_and_a_description():
     tested = {path.stem.removeprefix("test_") for path in TESTS.glob("test_*.py")}
-    assert tested == set(SOURCES) - HOST_BOUND
+    assert tested == set(SOURCES)
     assert all(DESCRIPTIONS.values())
     assert DESCRIPTIONS.keys() == {name for name in SOURCES if not name.startswith("_")}
 
