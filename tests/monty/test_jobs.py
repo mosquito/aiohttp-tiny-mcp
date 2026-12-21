@@ -525,7 +525,8 @@ async def test_question_from_inside_a_job(adapter, restore):
             task_id = created.structured_content["taskId"]
             code = f"from tasks import Job\nawait Job(id={task_id!r}).wait()"
         result = await client.call_tool("code_mode", {"code": code})
-        assert isinstance(result, CallToolResult) and result.structured_content == "Maya"
+        assert isinstance(result, CallToolResult) and not result.is_error
+        assert json.loads(result.content[0].text) == "Maya"
         assert starts == [1]
 
 
