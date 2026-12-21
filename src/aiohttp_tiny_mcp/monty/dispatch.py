@@ -201,7 +201,7 @@ class Operations(Dispatcher):
                 if (
                     isinstance(job, TaskGet)
                     and (parent.adapter.carries_state or self.pushable(child, asked))
-                    and not self.undeclared(child, asked)
+                    and not child.missing_capabilities(asked.requests.values())
                 ):
                     raise asked
                 raise RuntimeError("Job input unavailable.")
@@ -209,7 +209,7 @@ class Operations(Dispatcher):
                 parent.call.target == "code_mode"
                 and (parent.adapter.carries_state or self.pushable(child, asked))
                 and outcome.requests
-                and not self.undeclared(child, asked)
+                and not child.missing_capabilities(asked.requests.values())
             ):
                 saved = PendingCall(
                     operation=operation,

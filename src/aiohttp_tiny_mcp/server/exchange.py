@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -17,6 +17,7 @@ from aiohttp_tiny_mcp.protocol.adapter import Adapter, RequestLike
 from aiohttp_tiny_mcp.protocol.core import (
     COMPLETION_KEY,
     NEEDED_CAPABILITY,
+    QUESTIONS,
     Answer,
     AnswerAction,
     Call,
@@ -234,6 +235,25 @@ class Exchange:
         except ValueError as error:
             raise Rejected(Failure(FailureKind.MALFORMED, str(error))) from None
 
+    def missing_capabilities(self, requests: Iterable[InputRequest]) -> dict[str, Any]:
+        """Check all requests before the first question goes to the client."""
+        declared = self.call.client.capabilities
+        missing: dict[str, Any] = {}
+        for request in requests:
+            method = str(request.get("method"))
+            if self.adapter.asks_in_arguments and method in QUESTIONS:
+                continue
+            name = NEEDED_CAPABILITY.get(method, "elicitation")
+            capability = declared.get(name)
+            if uses_sampling_tools(request):
+                if not isinstance(capability, Mapping) or not isinstance(
+                    capability.get("tools"), Mapping
+                ):
+                    missing["sampling"] = {"tools": {}}
+            elif capability is None:
+                missing.setdefault(name, {})
+        return missing
+
     async def request_input(self, key: str, request: InputRequest) -> Mapping[str, Any]:
         """Put one server request to the client, through whatever channel there is.
 
@@ -242,22 +262,11 @@ class Exchange:
         request, `NeedInput` hands it to the dispatcher, which resolves it by restart.
         """
         self.refuse_input_after_task()
-        if uses_sampling_tools(request):
-            sampling = self.call.client.capabilities.get("sampling")
-            if not isinstance(sampling, Mapping) or not isinstance(sampling.get("tools"), Mapping):
-                raise Rejected(
-                    Failure(
-                        FailureKind.MISSING_REQUIRED_CAPABILITY,
-                        "The client must declare sampling.tools.",
-                        data={"requiredCapabilities": {"sampling": {"tools": {}}}},
-                    )
-                )
+        if self.missing_capabilities((request,)):
+            raise NeedInput({key: request})
         if self.answered(key):
             return self.call.answers.get(key) or {}
-        needed = NEEDED_CAPABILITY.get(str(request.get("method")))
-        if self.adapter.can_push_request and (
-            needed is None or self.call.client.capabilities.get(needed) is not None
-        ):
+        if self.adapter.can_push_request:
             return await self.push(key, request, timeout=waiting_for(request, self.registry))
         raise NeedInput({key: request})
 

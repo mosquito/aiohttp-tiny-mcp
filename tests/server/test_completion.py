@@ -77,6 +77,32 @@ async def test_sampling_tools(version, transport, enabled):
             assert not seen
 
 
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("options", [{"tools": []}, {"tool_choice": {"mode": "auto"}}])
+async def test_explicit_sampling_checks_the_whole_round(version, options):
+    registry = Registry("test", "1")
+    seen = []
+
+    @registry.tool
+    async def plan(args: Topic):
+        raise NeedInput(
+            {
+                "plain": CompletionRequest(messages=[], max_tokens=8).as_input(),
+                "with_tools": CompletionRequest(messages=[], max_tokens=8, **options).as_input(),
+            }
+        )
+
+    async def model(request):
+        seen.append(request)
+        return {}
+
+    async with connect(registry, adapter=version, on_completion=model) as client:
+        with pytest.raises(ClientError, match="sampling.tools") as exc:
+            await client.call_tool("plan", {"about": "item"})
+    assert exc.value.data == {"requiredCapabilities": {"sampling": {"tools": {}}}}
+    assert not seen
+
+
 class Topic(BaseModel):
     about: str
 

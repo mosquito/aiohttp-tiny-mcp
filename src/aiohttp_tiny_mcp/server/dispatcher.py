@@ -13,7 +13,6 @@ from aiohttp_tiny_mcp.auth import Principal
 from aiohttp_tiny_mcp.extensions import ExtensionResult
 from aiohttp_tiny_mcp.protocol.core import (
     LOG_LEVELS,
-    NEEDED_CAPABILITY,
     QUESTIONS,
     Failure,
     FailureKind,
@@ -154,15 +153,6 @@ class Dispatcher:
             await states.drop(resumed)
         return outcome
 
-    def undeclared(self, ex: Exchange, e: NeedInput) -> tuple[str, ...]:
-        """Return the required capabilities that the client did not declare."""
-        wanted = {
-            NEEDED_CAPABILITY.get(str(request.get("method")), "elicitation")
-            for request in e.requests.values()
-            if not (ex.adapter.asks_in_arguments and request.get("method") in QUESTIONS)
-        }
-        return tuple(sorted(n for n in wanted if ex.call.client.capabilities.get(n) is None))
-
     def pushable(self, ex: Exchange, e: NeedInput) -> bool:
         """Return whether this revision can push every requested input."""
         for request in e.requests.values():
@@ -174,16 +164,17 @@ class Dispatcher:
     async def resolve_need_input(self, ex: Exchange, e: NeedInput) -> Outcome:
         # The fault is the client's, and the reply names what to declare. A revision
         # with no channel at all reports that the request cannot be put instead.
-        missing = self.undeclared(ex, e)
+        missing = ex.missing_capabilities(e.requests.values())
         if missing:
             if not ex.asks_somehow:
                 return Failure(
                     FailureKind.INPUT_UNSUPPORTED, f"{ex.adapter.version} cannot ask the user"
                 )
+            names = sorted(f"{key}.tools" if value else key for key, value in missing.items())
             return Failure(
                 FailureKind.MISSING_REQUIRED_CAPABILITY,
-                f"client did not declare the {' and '.join(missing)} capability",
-                data={"requiredCapabilities": {name: {} for name in missing}},
+                f"client did not declare the {' and '.join(names)} capability",
+                data={"requiredCapabilities": missing},
             )
         if self.pushable(ex, e) and not ex.adapter.can_ask:
             return await self.ask_on_the_stream(ex, e)
@@ -200,7 +191,7 @@ class Dispatcher:
         """
         asked = first
         for _ in range(PUSH_ASK_ROUNDS):
-            if self.undeclared(ex, asked) or not self.pushable(ex, asked):
+            if ex.missing_capabilities(asked.requests.values()) or not self.pushable(ex, asked):
                 return await self.resolve_need_input(ex, asked)
             answers = dict(ex.call.answers)
             actions = dict(ex.call.actions)
