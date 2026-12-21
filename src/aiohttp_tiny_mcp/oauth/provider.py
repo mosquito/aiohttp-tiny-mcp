@@ -53,8 +53,15 @@ class Identity:
     claims: Mapping[str, Any] = field(default_factory=dict)
 
 
-async def provider_json(http: ClientSession, method: str, url: str, **kwargs: Any) -> dict:
-    """Read a bounded JSON response without following credential-bearing redirects."""
+async def provider_json(
+    http: ClientSession,
+    method: str,
+    url: str,
+    *,
+    verify_jwt: Callable[[str], Awaitable[dict]] | None = None,
+    **kwargs: Any,
+) -> dict:
+    """Read a bounded response without following credential-bearing redirects."""
     try:
         async with http.request(method, url, allow_redirects=False, **kwargs) as response:
             if response.status != 200:
@@ -64,6 +71,12 @@ async def provider_json(http: ClientSession, method: str, url: str, **kwargs: An
                 body.extend(chunk)
                 if len(body) > 65536:
                     raise UpstreamAuthError("The identity provider response is too large.")
+            signed = response.content_type == "application/jwt"
+        if signed:
+            if verify_jwt is None:
+                raise UpstreamAuthError("The identity provider returned an unexpected JWT.")
+            data = await verify_jwt(body.decode("ascii"))
+        else:
             data = json.loads(body)
     except (ClientError, asyncio.TimeoutError, ValueError) as error:
         raise UpstreamAuthError("The identity provider response could not be read.") from error

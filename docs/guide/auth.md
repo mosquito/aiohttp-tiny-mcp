@@ -774,8 +774,12 @@ the name as a key, verify each account mapping before you migrate stored data.
 provider also calls `userinfo_endpoint` with the provider access token. The
 userinfo `sub` must equal the ID token `sub`. The claims of both responses are
 merged, and ID token claims take precedence. A verification flag applies only
-to the email address or phone number in the same response. The userinfo
-response must be JSON. Signed userinfo responses are not supported.
+to the email address or phone number in the same response.
+
+The provider accepts JSON and signed userinfo responses (`application/jwt`).
+For a signed response it checks the issuer, the client audience and the
+signature with the same keys and allowed algorithms as for the ID token.
+It rejects unsigned JWTs and encrypted responses.
 
 The default scopes are `openid profile email`. `openid` is required. Use
 `extra_authorize_params` for provider-specific parameters such as `prompt`; the

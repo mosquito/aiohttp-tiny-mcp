@@ -129,6 +129,8 @@ async def idp():
 
     async def userinfo(request):
         assert request.headers["Authorization"] == "Bearer idp-access"
+        if isinstance(state.userinfo, str):
+            return web.Response(text=state.userinfo, content_type="application/jwt")
         return web.json_response(state.userinfo)
 
     app.router.add_get("/.well-known/openid-configuration", discovery)
@@ -304,8 +306,13 @@ async def test_without_kid_a_single_matching_key_is_used(idp, unused_tcp_port):
         assert "code" in callback.query
 
 
-async def test_userinfo_adds_claims_and_id_token_claims_win(idp, unused_tcp_port):
+@pytest.mark.parametrize("signed", [False, True])
+async def test_userinfo_adds_claims_and_id_token_claims_win(idp, unused_tcp_port, signed):
     seen = []
+    if signed:
+        idp.userinfo = jwt.encode(
+            {"iss": idp.issuer, "aud": CLIENT_ID, **idp.userinfo}, idp.key, algorithm="RS256"
+        )
 
     def identity(found):
         seen.append(found)
@@ -319,6 +326,7 @@ async def test_userinfo_adds_claims_and_id_token_claims_win(idp, unused_tcp_port
         assert "code" in callback.query
         assert seen[0].claims["groups"] == ["dev"]
         assert seen[0].claims["preferred_username"] == "alice"
+        assert idp.fetches["jwks"] == 1
 
 
 @pytest.mark.parametrize("field", ["email", "phone_number"])
@@ -354,6 +362,32 @@ async def test_contact_verification_follows_the_value(
     ):
         await sign_in(server, client, idp)
     assert seen == [expected]
+
+
+@pytest.mark.parametrize(
+    "case", ["issuer", "audience", "subject", "signature", "unsigned", "encrypted"]
+)
+async def test_invalid_signed_userinfo_is_refused(idp, unused_tcp_port, case):
+    claims = {"iss": idp.issuer, "aud": CLIENT_ID, "sub": "user-1"}
+    key = idp.key
+    if case == "issuer":
+        claims["iss"] = "https://other.example"
+    elif case == "audience":
+        claims["aud"] = "other"
+    elif case == "subject":
+        claims["sub"] = "other"
+    elif case == "signature":
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    if case == "unsigned":
+        idp.userinfo = unsigned(claims)
+    elif case == "encrypted":
+        idp.userinfo = "header.key.iv.ciphertext.tag"
+    else:
+        idp.userinfo = jwt.encode(claims, key, algorithm="RS256")
+    async with mcp_server(provider(idp, userinfo=True), unused_tcp_port) as (server, client):
+        callback, _ = await sign_in(server, client, idp)
+        assert callback.query["error"] == "temporarily_unavailable"
+        assert "code" not in callback.query
 
 
 async def test_userinfo_of_another_subject_is_refused(idp, unused_tcp_port):

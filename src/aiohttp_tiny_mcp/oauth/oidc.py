@@ -232,12 +232,17 @@ class OIDC(OAuthProvider):
         claims = await self.verify_id_token(http, tokens.get("id_token"), nonce=nonce)
         data = {}
         if self.userinfo:
+
+            async def verify_userinfo(token: str) -> dict:
+                return await self.verified_claims(http, discovery, token, userinfo=True)
+
             data = await provider_json(
                 http,
                 "GET",
                 discovery.userinfo_endpoint,
+                verify_jwt=verify_userinfo,
                 headers={
-                    "Accept": "application/json",
+                    "Accept": "application/json, application/jwt",
                     "Authorization": f"Bearer {tokens['access_token']}",
                 },
             )
@@ -255,17 +260,7 @@ class OIDC(OAuthProvider):
         discovery = await self.discover(http)
         if not isinstance(token, str) or not nonce:
             raise UpstreamAuthError("The identity provider returned no ID token.")
-        try:
-            header = jwt.get_unverified_header(token)
-        except jwt.InvalidTokenError as error:
-            raise UpstreamAuthError("The ID token is malformed.") from error
-        algorithm = header.get("alg")
-        if not isinstance(algorithm, str) or algorithm not in discovery.algorithms:
-            raise UpstreamAuthError("The ID token uses an algorithm that is not allowed.")
-        kid = header.get("kid")
-        claims = await self.verified_claims(
-            http, discovery, token, kid if isinstance(kid, str) else None, algorithm
-        )
+        claims = await self.verified_claims(http, discovery, token)
         audience = claims["aud"]
         if isinstance(audience, list) and any(value != self.client_id for value in audience):
             raise UpstreamAuthError("The ID token has an untrusted audience.")
@@ -283,9 +278,6 @@ class OIDC(OAuthProvider):
         subject = claims["sub"]
         if not isinstance(subject, str) or not subject.isascii() or not 1 <= len(subject) <= 255:
             raise UpstreamAuthError("The ID token has no valid subject.")
-        for name in ("exp", "iat", "nbf"):
-            if name in claims and not numeric_date(claims[name]):
-                raise UpstreamAuthError("The ID token has an invalid time value.")
         if self.max_age is not None:
             auth_time = claims.get("auth_time")
             now = int(time.time())
@@ -301,8 +293,8 @@ class OIDC(OAuthProvider):
         http: ClientSession,
         discovery: Discovery,
         token: str,
-        kid: str | None,
-        algorithm: str,
+        *,
+        userinfo: bool = False,
     ) -> dict:
         """Decode the token with a key from the JWKS.
 
@@ -310,6 +302,19 @@ class OIDC(OAuthProvider):
         again and try once more. The provider can rotate a key under the same
         kid, or replace its only key without a kid.
         """
+        try:
+            header = jwt.get_unverified_header(token)
+        except jwt.InvalidTokenError as error:
+            raise UpstreamAuthError("The provider JWT is malformed.") from error
+        algorithm = header.get("alg")
+        if not isinstance(algorithm, str) or algorithm not in discovery.algorithms:
+            raise UpstreamAuthError("The provider JWT uses an algorithm that is not allowed.")
+        kid = header.get("kid")
+        if kid is not None and not isinstance(kid, str):
+            raise UpstreamAuthError("The provider JWT has an invalid key identifier.")
+        required = ["iss", "sub", "aud"]
+        if not userinfo:
+            required.extend(["exp", "iat"])
         for refresh in (False, True):
             jwks = await self.signing_keys(http, discovery, refresh=refresh)
             if jwks is None:
@@ -318,20 +323,24 @@ class OIDC(OAuthProvider):
             if key is None:
                 continue
             try:
-                return jwt.decode(
+                claims = jwt.decode(
                     token,
                     key,
                     algorithms=[algorithm],
                     audience=self.client_id,
                     issuer=self.issuer,
                     leeway=LEEWAY,
-                    options={"require": ["iss", "sub", "aud", "exp", "iat"]},
+                    options={"require": required},
                 )
             except jwt.InvalidSignatureError:
                 continue
-            except jwt.InvalidTokenError as error:
-                raise UpstreamAuthError("The ID token is not valid.") from error
-        raise UpstreamAuthError("No provider key verifies the ID token signature.")
+            except (jwt.InvalidTokenError, TypeError, ValueError, OverflowError) as error:
+                raise UpstreamAuthError("The provider JWT is not valid.") from error
+            for name in ("exp", "iat", "nbf"):
+                if name in claims and not numeric_date(claims[name]):
+                    raise UpstreamAuthError("The provider JWT has an invalid time value.")
+            return claims
+        raise UpstreamAuthError("No provider key verifies the JWT signature.")
 
     async def signing_keys(
         self, http: ClientSession, discovery: Discovery, *, refresh: bool
