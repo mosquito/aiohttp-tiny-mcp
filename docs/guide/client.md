@@ -71,6 +71,79 @@ assert names == sorted(names), "one page follows the last, in order"
 handshake; on `2026-07-28` it is `server/discover`, and the client sends what
 that revision expects instead.
 
+## Read a paged tool
+
+A tool can return more records than you need. For example, an order
+search can return a page at a time. Use `call_tool()` for one page or
+`iter_tool()` to read individual items. The same code works over HTTP
+and stdio on all five revisions. Use `client.pages()` for MCP listings.
+
+On the server, declare `Page[T]` as the return type and add
+`cursor: str | None = None` to the input model. The registry checks
+this field when you register the tool. The handler sets the page size
+and supplies the token for the next page.
+
+<!-- name: async test_paged_orders -->
+```python
+from pydantic import BaseModel
+
+from aiohttp_tiny_mcp import Page, Registry
+from aiohttp_tiny_mcp.testing import connect
+
+
+class Search(BaseModel):
+    site: str
+    cursor: str | None = None
+
+
+registry = Registry("orders", "1")
+
+
+@registry.tool
+async def orders(args: Search) -> Page[str]:
+    """List order numbers for a site."""
+    if args.cursor is None:
+        return Page(items=[f"{args.site}-1", f"{args.site}-2"], next_cursor="batch-B")
+    if args.cursor == "batch-B":
+        return Page(items=[f"{args.site}-3"])
+    raise ValueError("Invalid cursor")
+```
+
+Each direct call returns `items` and an optional `nextCursor`. Copy the
+token unchanged into `cursor` and keep the filters. An empty list can
+have a continuation. Stop when the token is absent or null. The JSON
+text is available even on revisions without structured results.
+
+<!-- name: async test_paged_orders -->
+```python
+async with connect(registry) as client:
+    filters = {"site": "north"}
+    reply = await client.call_tool("orders", filters)
+    page = Page[str].model_validate_json(reply.content[0].text)
+    assert page.items == ["north-1", "north-2"]
+    if page.next_cursor is not None:
+        reply = await client.call_tool("orders", {**filters, "cursor": page.next_cursor})
+        assert Page[str].model_validate_json(reply.content[0].text).items == ["north-3"]
+```
+
+With `iter_tool()`, the first iteration requests the first page. If you
+stop at the first matching item, the client skips all later requests.
+Pass an initial `cursor` in the arguments to start at a known page.
+
+<!-- name: async test_paged_orders -->
+```python
+async with connect(registry) as client:
+    async for order in client.iter_tool("orders", {"site": "north"}):
+        if order == "north-2":
+            break
+    assert order == "north-2"
+```
+
+The iterator raises `ClientError` on a failed tool, an invalid page,
+a repeated token, a task handle or a request for input that the client
+cannot answer. Use `call_tool()` to handle those replies yourself.
+In [Code Mode](code-mode.md#read-one-page-at-a-time), use a `Cursor`.
+
 ## Choosing a revision
 
 `AdapterSet.default()` holds every revision this package speaks.

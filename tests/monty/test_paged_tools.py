@@ -4,6 +4,7 @@ import pytest
 from pydantic import BaseModel
 
 from aiohttp_tiny_mcp import (
+    AdapterSet,
     Exchange,
     MemorySessionStore,
     Page,
@@ -175,3 +176,64 @@ async def test_page_call_limit():
         result = await client.call_tool("code_mode", {"code": READ})
         assert result.is_error and "call limit" in result.content[0].text
         assert calls == [("a", None)]
+
+
+@pytest.mark.parametrize("version", AdapterSet.default().by_version)
+@pytest.mark.parametrize("transport", [connect, over_http])
+async def test_same_tool_on_every_revision(version, transport):
+    calls = []
+    args = {"group": "a"}
+    expected = [("a", None), ("a", "a+/="), ("a", "last")]
+    async with transport(server(calls), adapter=version) as client:
+        direct = await client.call_tool("rows", args)
+        assert json.loads(direct.content[0].text) == {
+            "items": [{"name": "a"}],
+            "nextCursor": "a+/=",
+        }
+        assert calls == expected[:1]
+        calls.clear()
+        assert [row["name"] async for row in client.iter_tool("rows", args)] == ["a", "end"]
+        assert calls == expected
+        calls.clear()
+        result = await client.call_tool("code_mode", {"code": READ})
+        assert json.loads(result.content[0].text) == EXPECTED
+        assert calls == expected
+        calls.clear()
+        early = 'import tools\nc = await tools.rows(group="a")\nawait c.next()'
+        result = await client.call_tool("code_mode", {"code": early})
+        assert json.loads(result.content[0].text) == [{"name": "a"}]
+        assert calls == expected[:1]
+
+
+@pytest.mark.parametrize("count,size", [(1024, 1), (20, 5000)])
+async def test_incremental_total(run_code, count, size):
+    mode = CodeMode() if size == 1 else CodeMode(memory_limit=1024**2)
+    registry = Registry("demo", "1", extensions=[mode])
+
+    @registry.tool
+    async def numbers(args: Query) -> Page[int]:
+        start = int(args.cursor or 0)
+        end = start + size
+        token = str(end) if end < count * size else None
+        return Page(items=list(range(start, end)), next_cursor=token)
+
+    start = 'import tools\nc = await tools.numbers(group="a")\n'
+    code = (
+        start
+        + """
+total = 0
+while (page := await c.next()) is not None:
+    total += sum(page)
+total
+"""
+    )
+    assert await run_code(registry, code) == sum(range(count * size))
+    if size > 1:
+        error = await run_code(registry, start + "len(await c.fetch_all())", error=True)
+        assert "memory" in error.lower()
+
+
+async def test_cursor_output_limit(run_code):
+    registry = server([], max_output_bytes=12)
+    error = await run_code(registry, READ, error=True)
+    assert "Output exceeds 12 bytes" in error

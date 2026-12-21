@@ -146,6 +146,83 @@ caller gets an explicit size error.
 To send updates during a call, import `sandbox` and use `await sandbox.progress(1, 2, "Ready")`
 or `await sandbox.log("info", "Ready")`.
 
+## Read one page at a time
+
+Suppose you need the total value of thousands of orders. Look for
+`Cursor[int]` in the catalogue if each order amount is an integer.
+The [server declares a paged tool](client.md#read-a-paged-tool) with
+`Page[int]`. Each direct MCP call returns one page.
+
+In the sandbox, `await tools.amounts(site="north")` creates a cursor.
+The first `await cursor.next()` calls the tool. Each page costs one call.
+Add the amounts and discard the page. Only the total has to fit in the
+final result. Stop at `None` because an empty page can have a continuation.
+
+```{code-block} python
+import tools
+
+cursor = await tools.amounts(site="north")
+total = 0
+while (page := await cursor.next()) is not None:
+    total += sum(page)
+total
+```
+
+To stop early, return `cursor.next_cursor` after the last page you use.
+When the token is present, pass it unchanged with the same filters to
+a new program. The new program uses the current permissions. A question
+on a page uses the usual [resume mechanism](#run-code-mode-on-multiple-nodes).
+
+This example runs two programs. The second uses `fetch_all()` to read
+the remaining pages as a list of lists. It keeps empty pages. Use it
+only for small results. All the remaining pages must fit in interpreter
+memory. Returning them also consumes the [output budget](#limits).
+
+<!-- name: async test_code_mode_pages; fixtures: monty -->
+```python
+from pydantic import BaseModel
+
+from aiohttp_tiny_mcp import Page, Registry
+from aiohttp_tiny_mcp.monty import CodeMode
+from aiohttp_tiny_mcp.testing import connect
+
+
+class Search(BaseModel):
+    site: str
+    cursor: str | None = None
+
+
+registry = Registry("orders", "1", extensions=[CodeMode()])
+
+
+@registry.tool
+async def amounts(args: Search) -> Page[int]:
+    if args.cursor is None:
+        return Page(items=[10, 20], next_cursor="batch-B")
+    if args.cursor == "batch-B":
+        return Page(items=[], next_cursor="batch-C")
+    return Page(items=[30])
+
+
+async with connect(registry) as client:
+    first = """
+import tools
+cursor = await tools.amounts(site="north")
+[sum(await cursor.next()), cursor.next_cursor]
+"""
+    result = await client.call_tool("code_mode", {"code": first})
+    subtotal, token = result.structured_content
+    assert subtotal == 30 and token == "batch-B"
+
+    rest = f"""
+import tools
+cursor = await tools.call("amounts", site="north", cursor={token!r})
+await cursor.fetch_all()
+"""
+    result = await client.call_tool("code_mode", {"code": rest})
+    assert result.structured_content == [[], [30]]
+```
+
 ## Wait for MCP tasks
 
 When `sandbox.modules()` includes `tasks`, check the tool's `returns` field.
