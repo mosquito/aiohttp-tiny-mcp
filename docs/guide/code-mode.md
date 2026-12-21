@@ -893,6 +893,16 @@ than `timeout` has the effect of `timeout`. The limit applies to each program,
 so it is the same on one server process, on several processes and on several
 hosts.
 
+A loop that calls the host on each pass, such as
+`while True: await asyncio.sleep(0)`, starts the `turn_timeout` count again
+on each pass. Each host call counts toward `max_suspensions`, and tool and
+`sandbox` calls also count toward `max_calls`. With the default limits, such
+a loop stops after a few thousand passes. `asyncio.sleep` with a positive
+duration raises `ValueError`. A loop over a slow tool, such as
+`while True: await tools.slow()`, makes few calls and little computation, so
+it holds its worker until `timeout` or `max_calls`. `user_concurrency` limits
+the number of such programs that one identity can run at the same time.
+
 `time_source` selects the clock that measures the work of the interpreter.
 With `"cpu"`, a program gets its full `turn_timeout` of processor time even
 when other programs keep all processors busy. Monty supports `"cpu"` only on
