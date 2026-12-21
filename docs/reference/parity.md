@@ -37,8 +37,8 @@ revision: pushed on the call's stream where there is one, and carried in the
 result on `2026-07-28`, which restarts the handler with the answer. The adapter
 chooses the channel; the handler uses the same API. A client that declared no
 `sampling` wire capability is refused with the capability it needs.
-The two latest revisions also support
-[sampling with tools](../guide/asking.md#sampling-with-tools).
+On every supported revision, a client that declares `sampling.tools` can
+receive [sampling requests with tools](../guide/asking.md#sampling-with-tools).
 
 **Tasks.** A tool that returns `TaskHandle[...]` gives a task on every
 revision. A client that declares the Tasks extension on `2026-07-28` reads it

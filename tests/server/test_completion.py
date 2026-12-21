@@ -63,8 +63,9 @@ async def test_sampling_tools(version, transport, enabled):
     async with transport(
         registry, adapter=version, on_completion=model, completion_tools=enabled
     ) as client:
-        if enabled and version in {"2025-11-25", "2026-07-28"}:
+        if enabled:
             result = await client.call_tool("plan", {"about": "item"})
+            assert not result.is_error
             assert json.loads(result.content[0].text) == ["Read.", "a", "read", {"id": 1}]
             (params,) = seen
             assert params["tools"][0]["inputSchema"]["type"] == "object"
@@ -202,11 +203,12 @@ async def test_the_request_carries_what_the_handler_stated():
     ]
 
 
-async def test_a_client_declares_sampling_only_with_a_callback():
+@pytest.mark.parametrize("version", VERSIONS)
+async def test_a_client_declares_sampling_only_with_a_callback(version):
     """Silence is not a promise: the capability follows the callback."""
-    async with connect(registry_that_samples(), adapter="2026-07-28") as client:
+    async with connect(registry_that_samples(), adapter=version, completion_tools=True) as client:
         assert "sampling" not in client.capabilities
-    async with connect(registry_that_samples(), adapter="2026-07-28", completion="x") as client:
+    async with connect(registry_that_samples(), adapter=version, completion="x") as client:
         assert client.capabilities["sampling"] == {}
         assert not client.can_answer(
             {"a": {"method": "sampling/createMessage", "params": {"tools": []}}}

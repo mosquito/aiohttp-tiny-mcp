@@ -244,11 +244,7 @@ class Exchange:
         self.refuse_input_after_task()
         if uses_sampling_tools(request):
             sampling = self.call.client.capabilities.get("sampling")
-            if not (
-                self.adapter.sampling_tools
-                and isinstance(sampling, Mapping)
-                and isinstance(sampling.get("tools"), Mapping)
-            ):
+            if not isinstance(sampling, Mapping) or not isinstance(sampling.get("tools"), Mapping):
                 raise Rejected(
                     Failure(
                         FailureKind.MISSING_REQUIRED_CAPABILITY,

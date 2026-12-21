@@ -244,6 +244,8 @@ client = Client(
 `on_ask` handles user questions. How the client declares elicitation depends
 on the revision. See [Asking the user](asking.md#the-clients-side).
 `on_completion` handles model requests and declares the sampling capability.
+Set `completion_tools=True` if the callback also supports
+[sampling with tools](asking.md#sampling-with-tools).
 See [Model completions](asking.md#completions-asking-the-clients-model).
 `headers` adds headers to each request, for example a credential. See
 [Sending credentials](auth.md#sending-credentials).

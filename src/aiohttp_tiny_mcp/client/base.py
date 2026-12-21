@@ -139,9 +139,7 @@ class BaseClient(ABC):
         if self.on_ask is not None or self.adapter.can_ask:
             found["elicitation"] = {}
         if self.on_completion is not None:
-            found["sampling"] = (
-                {"tools": {}} if self.adapter.sampling_tools and self.completion_tools else {}
-            )
+            found["sampling"] = {"tools": {}} if self.completion_tools else {}
         if self.extensions and self.adapter.supports_extensions:
             found["extensions"] = {name: dict(item) for name, item in self.extensions.items()}
         return found
@@ -158,10 +156,7 @@ class BaseClient(ABC):
         """Whether this client can answer every request of one round."""
         return all(
             self.answerer(request.get("method")) is not None
-            and (
-                not uses_sampling_tools(request)
-                or (self.adapter.sampling_tools and self.completion_tools)
-            )
+            and (self.completion_tools or not uses_sampling_tools(request))
             for request in requests.values()
         )
 

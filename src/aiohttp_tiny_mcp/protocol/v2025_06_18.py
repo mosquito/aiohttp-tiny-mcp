@@ -20,7 +20,6 @@ from .v2025_11_25 import Adapter2025_11_25, InitializeResult
 
 class Adapter2025_06_18(Adapter2025_11_25):  # noqa: N801 -- revision date, greppable against the spec
     version: ClassVar[str] = "2025-06-18"
-    sampling_tools: ClassVar[bool] = False
 
     #: Read by `model_copy`, so it is shared and must stay read-only.
     WITHOUT_ICONS: ClassVar[Mapping[str, Any]] = MappingProxyType({"icons": None})

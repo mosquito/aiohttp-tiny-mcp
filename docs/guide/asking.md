@@ -495,10 +495,14 @@ See [The console](console.md#questions) and the `summarize` tool in
 
 ### Sampling with tools
 
-On `2025-11-25` and `2026-07-28`, set `completion_tools=True` with
-`on_completion` on the HTTP or stdio client to declare `sampling.tools`.
-The callback receives `tools` and `toolChoice` in the request parameters.
-Without that capability the server refuses a request that uses these fields.
+Use the same `ex.completion()` call on every supported revision.
+To accept tool calls, set `completion_tools=True` with `on_completion` on
+the HTTP or stdio client. The client declares `sampling.tools` and the
+callback receives `tools` and `toolChoice` in the request parameters.
+
+On older revisions, both peers must support these optional fields.
+If the client does not declare `sampling.tools`, the server returns an
+error with `requiredCapabilities` before it sends the request.
 
 ```{code-block} python
 reply = await ex.completion(
