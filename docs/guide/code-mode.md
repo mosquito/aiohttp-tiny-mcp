@@ -178,6 +178,14 @@ When the token is present, pass it unchanged with the same filters to
 a new program. The new program uses the current permissions. A question
 on a page uses the usual [resume mechanism](#run-code-mode-on-multiple-nodes).
 
+A cursor in the final result appears as text, with no call to the tool.
+The text gives the tool name, its arguments, the token and whether the
+cursor is done. `repr(cursor)` gives the same text in the program.
+
+```text
+Cursor(tool='amounts', arguments={'site': 'north'}, cursor='batch-B', done=False)
+```
+
 This example runs two programs. The second uses `fetch_all()` to collect
 all remaining items in one list. Empty pages add no items. Each dictionary
 or list stays intact as one item. After the last page, `fetch_all()`

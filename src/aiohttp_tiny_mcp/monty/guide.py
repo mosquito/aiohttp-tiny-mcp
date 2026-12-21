@@ -78,6 +78,8 @@ Use `await` at the top level. Group independent reads with `asyncio.gather`
   To resume, pass `cursor.next_cursor` as `cursor` with the same filters.
   `await cursor.fetch_all()` returns all remaining items in one list.
   Use it only if they fit in memory.
+  A cursor in the result appears as text that gives its tool, arguments
+  and token. It has no items. Read the pages before the program ends.
 - Import `resources` and use `await resources.read("data://item/a")`.
   Fill in template values first. Read the `contents` field of the result.
 - Import `prompts` and use `await prompts.get("summary", topic="a")`.

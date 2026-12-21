@@ -251,3 +251,31 @@ async def test_cursor_output_limit(run_code):
     registry = server([], max_output_bytes=12)
     error = await run_code(registry, READ, error=True)
     assert "Output exceeds 12 bytes" in error
+
+
+async def test_cursor_in_output(run_code):
+    code = """
+import tools
+new = await tools.rows(group="a")
+read = await tools.call("find-rows", group="b")
+await read.next()
+done = await tools.rows(group="c", cursor="last")
+await done.next()
+{"new": new, "nested": [(read, 1)], "done": done, "text": [repr(new), str(read), f"{done}"]}
+"""
+    calls = []
+    new = "Cursor(tool='rows', arguments={'group': 'a'}, cursor=None, done=False)"
+    read = "Cursor(tool='find-rows', arguments={'group': 'b'}, cursor='a+/=', done=False)"
+    done = "Cursor(tool='rows', arguments={'group': 'c'}, cursor=None, done=True)"
+    assert await run_code(server(calls), code) == {
+        "new": new,
+        "nested": [[read, 1]],
+        "done": done,
+        "text": [new, read, done],
+    }
+    assert calls == [("b", None), ("c", "last")]
+
+
+async def test_other_class_in_output(run_code):
+    code = "class Cursor:\n    pass\nCursor()"
+    assert await run_code(server([]), code, error=True) == "Output must be a JSON value."

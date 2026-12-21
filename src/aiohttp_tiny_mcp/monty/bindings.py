@@ -81,7 +81,15 @@ class {cursor}:
         while (page := await self.next()) is not None:
             items.extend(page)
         return items
+
+    def __repr__(self):
+        arguments = dict(self.arguments)
+        arguments.pop("cursor", None)
+        return "{cursor}(tool=%r, arguments=%r, cursor=%r, done=%r)" % (
+            self.name, arguments, self.next_cursor, self.done
+        )
 """
+CURSOR_FIELDS = frozenset({"name", "arguments", "next_cursor", "done"})
 
 
 def tool_value(result: BaseModel) -> Any:
@@ -111,6 +119,9 @@ class Bindings:
         self.tool_functions = {key: self.bind(key) for key in self.tools if attribute(key)}
         self.tool_functions["call"] = self.call
         self.has_jobs = bool(self.ops.job_tools)
+        self.cursor = "Cursor"
+        while self.cursor in self.tool_functions:
+            self.cursor += "_"
 
     def budget(self) -> dict[str, int | float]:
         limits = self.mode.limits.budget()
@@ -334,6 +345,23 @@ class Bindings:
             return self.os(name=name, args=args, **kwargs)
         return monty.NOT_HANDLED
 
+    def output(self, value: Any) -> Any:
+        """Replace each cursor in the program output with its text."""
+        if isinstance(value, dict):
+            return {key: self.output(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self.output(item) for item in value]
+        if not isinstance(value, monty.MontyClassProxy) or value.name != self.cursor:
+            return value
+        fields = value.attributes
+        if fields.keys() != CURSOR_FIELDS or not isinstance(fields["arguments"], dict):
+            return value
+        arguments = {key: item for key, item in fields["arguments"].items() if key != "cursor"}
+        return (
+            f"{self.cursor}(tool={fields['name']!r}, arguments={arguments!r}, "
+            f"cursor={fields['next_cursor']!r}, done={fields['done']!r})"
+        )
+
     def tools_module(self) -> str:
         # Monty starts external calls immediately. A sandbox coroutine waits for await.
         unpack = (
@@ -342,9 +370,7 @@ class Bindings:
             else "    return value\n"
         )
         paged = tuple((name,) for name, tool in self.tools.items() if tool.paged)
-        cursor = "Cursor"
-        while cursor in self.tool_functions:
-            cursor += "_"
+        cursor = self.cursor
         source = [CURSOR_SOURCE.format(cursor=cursor)] if paged else []
         for key in self.tool_functions:
             source.append(f"async def {key}(*args, **kwargs):\n")
