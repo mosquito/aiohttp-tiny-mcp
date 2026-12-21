@@ -24,6 +24,7 @@ class Checkpoint(BaseModel):
     model_config = ConfigDict(ser_json_bytes="base64", val_json_bytes="base64", allow_inf_nan=False)
     snapshot: bytes
     pending: dict[int, NeedsInput]
+    jobs: dict[str, tuple[str, str]]
     remaining: NonNegativeInt
     seconds: PositiveFloat
 
@@ -41,6 +42,7 @@ def context(ex: Exchange, bindings: Bindings) -> dict[str, Any]:
         "owner": principal.identity if principal else None,
         "scopes": sorted(principal.scopes) if principal else [],
         "protocol": ex.adapter.version,
+        "has_jobs": bindings.has_jobs,
         "limits": bindings.mode.limits.model_dump(),
     }
 
@@ -146,6 +148,7 @@ async def execute(
             else:
                 assert resume is not None
                 bindings.remaining = checkpoint.remaining
+                bindings.jobs = checkpoint.jobs
                 try:
                     step = await session.load_snapshot(
                         checkpoint.snapshot, os=bindings.handle_os, print_callback=lambda *_: None
@@ -168,6 +171,7 @@ async def execute(
                         return Checkpoint(
                             snapshot=step.dump(),
                             pending=waiting,
+                            jobs=bindings.jobs,
                             remaining=bindings.remaining,
                             seconds=deadline - clock(),
                         )

@@ -8,16 +8,19 @@ from aiohttp_tiny_mcp import (
     Client,
     Exchange,
     MemorySessionStore,
+    NeedInput,
     Principal,
     Registry,
     TaskHandle,
     TaskMaybe,
     TaskStatus,
     TextContent,
+    elicit,
+    elicit_accept,
 )
 from aiohttp_tiny_mcp.extensions.tasks import TASKS_EXTENSION, Tasks
 from aiohttp_tiny_mcp.storage.namespaces import namespace
-from aiohttp_tiny_mcp.testing import connect, pick, serving
+from aiohttp_tiny_mcp.testing import connect, over_http, pick, serving
 
 pytest.importorskip("pydantic_monty")
 from aiohttp_tiny_mcp.monty import CodeMode  # noqa: E402
@@ -184,8 +187,9 @@ async def test_wait_across_store_reads(run_code):
     assert result == "done"
 
 
+@pytest.mark.parametrize("transport", [connect, over_http])
 @pytest.mark.parametrize("timeout", [False, True])
-async def test_exit_leaves_the_task_running(timeout):
+async def test_exit_leaves_the_task_running(timeout, transport):
     registry = Registry("test", "1", extensions=[Tasks(), CodeMode(timeout=1)])
     ids = []
 
@@ -196,7 +200,7 @@ async def test_exit_leaves_the_task_running(timeout):
         return handle
 
     code = "import tools\njob = await tools.start()\n" + ("await job.wait()" if timeout else "42")
-    async with connect(registry) as client:
+    async with transport(registry) as client:
         reply = await client.call_tool("code_mode", {"code": code})
         assert isinstance(reply, CallToolResult)
         if timeout:
@@ -206,3 +210,108 @@ async def test_exit_leaves_the_task_running(timeout):
             assert reply.structured_content == 42
         assert (await registry.tasks.read(ids[0])).status == TaskStatus.WORKING
         assert await registry.tasks.set_result(ids[0], "late")
+
+
+async def test_gather_waits_in_argument_order(run_code):
+    registry = Registry("test", "1", extensions=[Tasks(), CodeMode(concurrency=2)])
+    ids = []
+
+    @registry.tool
+    async def start(args: Item, ex: Exchange) -> TaskHandle[str]:
+        handle = await ex.create_task_handle()
+        ids.append(handle.task_id)
+        if len(ids) == 3:
+            for index in (2, 1, 0):
+                await registry.tasks.set_result(ids[index], str(index))
+        return handle
+
+    @registry.tool
+    async def plain(args: Item):
+        return "value"
+
+    code = """
+import asyncio, tools
+jobs = [await tools.start() for i in range(3)]
+ordered = await asyncio.gather(*(job.wait() for job in jobs), jobs[1].wait(), tools.plain())
+list(ordered)
+"""
+    assert await run_code(registry, code) == ["0", "1", "2", "1", "value"]
+    assert len(ids) == 3
+
+
+async def test_gather_reports_the_failed_job(run_code):
+    registry = Registry("test", "1", extensions=[Tasks(), CodeMode()])
+
+    @registry.tool
+    async def build(args: Item, ex: Exchange) -> TaskHandle[str]:
+        handle = await ex.create_task_handle()
+        if args.name == "bad":
+            await registry.tasks.set_error(handle.task_id, "No data")
+        else:
+            await registry.tasks.set_result(handle.task_id, "done")
+        return handle
+
+    code = """
+import asyncio, tools
+good, bad = await asyncio.gather(tools.build(), tools.build(name="bad"))
+try:
+    await asyncio.gather(good.wait(), bad.wait())
+except ToolError as exc:
+    message = str(exc)
+[message, await good.wait()]
+"""
+    message, value = await run_code(registry, code)
+    assert "No data" in message and value == "done"
+
+
+async def test_resume_jobs_on_another_node(new_store):
+    started = []
+    code = """
+import asyncio, tools
+first = await tools.build(name="first")
+second = await tools.build(name="second")
+result, answer = await asyncio.gather(first.wait(), tools.ask())
+again = await first.wait()
+last = await second.wait()
+try:
+    await tools.plain()
+except ToolError as exc:
+    message = str(exc)
+[result, answer, again, last, message]
+"""
+
+    async def node(**kwargs):
+        store = new_store()
+        registry = Registry(
+            "test", "1", session_store=store, extensions=[Tasks(), CodeMode(max_calls=5)]
+        )
+        reports(registry, started)
+
+        @registry.tool
+        async def ask(args: Item, ex: Exchange):
+            if not ex.answered("ok"):
+                raise NeedInput({"ok": elicit("Continue?")})
+            return ex.answers["ok"]["answer"]
+
+        try:
+            async with over_http(registry) as client:
+                return await client.call_tool("code_mode", {"code": code}, **kwargs)
+        finally:
+            await store.storage.close()
+
+    question = await node()
+    assert isinstance(question, dict)
+    (key,) = question["inputRequests"]
+    reply = await node(
+        request_state=question["requestState"],
+        input_responses={key: elicit_accept({"answer": "yes"})},
+    )
+    assert isinstance(reply, CallToolResult)
+    assert reply.structured_content == [
+        {"name": "first"},
+        "yes",
+        {"name": "first"},
+        {"name": "second"},
+        "The program reached its call limit.",
+    ]
+    assert started == ["first", "second"]
