@@ -128,6 +128,35 @@ rows = await asyncio.gather(*[tools.read(sensor=site) for site in sites])
 {"median_celsius": statistics.median([row["celsius"] for row in rows])}
 ```
 
+**Use `uri` for URLs.** `URL.parse(text)` splits an absolute URL into
+`scheme`, `host`, `port`, `path`, `query`, `fragment`, `user` and `password`.
+The parts are decoded, and `query` keeps repeated names in order.
+`str(url)` writes the address with percent-encoding. A `URL` is immutable:
+`url / name`, `url.with_query(params)` and `url.replace(**fields)` return
+a new one. A `URL` in the final result appears as its address.
+
+```{code-block} python
+from uri import URL
+
+url = URL.parse("https://user:p%40ss@api.example.com/v1?tag=a&tag=b")
+{
+    "password": url.password,
+    "tags": url.params()["tag"],
+    "next": (url / "items").with_query({"page": 2}),
+}
+```
+
+```json
+{
+  "password": "p@ss",
+  "tags": ["a", "b"],
+  "next": "https://user:p%40ss@api.example.com/v1/items?page=2"
+}
+```
+
+`uri` does not convert international host names and does not add default
+ports. Text that is not an absolute URL raises `ValueError`.
+
 ## Call tools, resources and prompts
 
 Use `await` at the top level of the program. Pass tool arguments by name.

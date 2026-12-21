@@ -53,6 +53,10 @@ rows = list(csv.DictReader(lines))
  "median_ms": statistics.median([int(row["ms"]) for row in rows])}
 ```
 
+For URLs, use `from uri import URL`. `URL.parse(text)` gives `scheme`, `host`,
+`port`, `path`, `query`, `fragment`, `user` and `password`. `str(url)` writes
+the address. A URL in the result appears as that text.
+
 ## Combine operations
 
 Adapt this example to the names and result fields in your catalogue.
