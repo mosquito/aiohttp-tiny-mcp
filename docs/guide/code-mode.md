@@ -282,6 +282,9 @@ await job.wait()
 
 The constructor makes no server call. When you wait or cancel, the server
 checks the task owner, namespace and current access to the original tool.
+
+A job in the final result appears as the text `Job(id='...')`, at any
+depth. `repr(job)` gives the same text in the program.
 An expired task or a task without a recorded tool gives `ToolError`.
 
 To cancel work that you no longer need, call `await job.cancel()`.

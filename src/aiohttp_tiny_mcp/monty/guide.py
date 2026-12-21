@@ -107,6 +107,7 @@ rows = await asyncio.gather(*(job.wait() for job in jobs))
 
 Return `job.id` to keep the MCP task id. In a later program, use
 `from tasks import Job` and `job = Job(id=job_id)` to wait or cancel.
+A job in the result appears as the text `Job(id='...')`.
 Waits use program time. Exit and timeout leave server tasks running.
 To stop an unwanted job, use `await job.cancel()` if permitted.
 

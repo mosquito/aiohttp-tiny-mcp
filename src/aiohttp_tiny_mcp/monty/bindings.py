@@ -53,6 +53,9 @@ class Job:
     async def cancel(self):
         return await _jobs.cancel(self.id)
 
+    def __repr__(self):
+        return "Job(id=%r)" % self.id
+
 def unpack(pair):
     task_id, value = pair
     return value if task_id is None else Job(id=task_id)
@@ -346,15 +349,21 @@ class Bindings:
         return monty.NOT_HANDLED
 
     def output(self, value: Any) -> Any:
-        """Replace each cursor in the program output with its text."""
+        """Replace each cursor and job in the program output with its text."""
         if isinstance(value, dict):
             return {key: self.output(item) for key, item in value.items()}
         if isinstance(value, (list, tuple)):
             return [self.output(item) for item in value]
-        if not isinstance(value, monty.MontyClassProxy) or value.name != self.cursor:
+        if not isinstance(value, monty.MontyClassProxy):
             return value
         fields = value.attributes
-        if fields.keys() != CURSOR_FIELDS or not isinstance(fields["arguments"], dict):
+        if self.has_jobs and value.name == "Job" and fields.keys() == {"id"}:
+            return f"Job(id={fields['id']!r})"
+        if (
+            value.name != self.cursor
+            or fields.keys() != CURSOR_FIELDS
+            or not isinstance(fields["arguments"], dict)
+        ):
             return value
         arguments = {key: item for key, item in fields["arguments"].items() if key != "cursor"}
         return (
