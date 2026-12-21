@@ -148,8 +148,13 @@ or `await sandbox.log("info", "Ready")`.
 
 ## Read one page at a time
 
-Suppose you need the total value of thousands of orders. Look for
-`Cursor[int]` in the catalogue if each order amount is an integer.
+**Prefer paged tools for large results.** Process one page at a time
+to save memory. For example, you can add up 100,000 order amounts in
+20 pages of 5,000. The program can release each page after it adds
+the amounts to the running total. With `fetch_all()`, it must keep
+all 100,000 amounts in memory at once.
+
+Look for `Cursor[int]` in the catalogue if each order amount is an integer.
 The [server declares a paged tool](client.md#read-a-paged-tool) with
 `Page[int]`. Each direct MCP call returns one page.
 

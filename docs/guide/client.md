@@ -73,8 +73,12 @@ that revision expects instead.
 
 ## Read a paged tool
 
-A tool can return more records than you need. For example, an order
-search can return a page at a time. Use `call_tool()` for one page or
+For large results, use pages to save memory. For example, an order
+search can read one batch from the database per call. The client can
+process each order and keep only a running total. If you collect all
+the orders in a list, memory use grows with the full result.
+
+Use `call_tool()` for one page or
 `iter_tool()` to read individual items. The same code works over HTTP
 and stdio on all five revisions. Use `client.pages()` for MCP listings.
 
