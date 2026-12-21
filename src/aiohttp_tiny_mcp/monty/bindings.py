@@ -17,12 +17,12 @@ from aiohttp_tiny_mcp import (
     TaskHandle,
     TextContent,
 )
-from aiohttp_tiny_mcp.protocol.core import LOG_LEVELS
+from aiohttp_tiny_mcp.protocol.core import LOG_LEVELS, AnswerAction
 from aiohttp_tiny_mcp.protocol.models import CallToolParams, GetPromptParams, ReadResourceParams
 from aiohttp_tiny_mcp.server.resource_auth import resource_refusal, visible_resource
 from aiohttp_tiny_mcp.server.specs import ResourceSpec
 from aiohttp_tiny_mcp.server.task_records import WAIT_STEP
-from aiohttp_tiny_mcp.server.task_tools import TaskCancel, TaskGet
+from aiohttp_tiny_mcp.server.task_tools import TaskCancel, TaskGet, TaskUpdate
 
 from .catalogue import Catalogue, attribute
 from .dispatch import Operations, PendingCall
@@ -101,6 +101,7 @@ class Bindings:
         }
         self.has_jobs = bool(self.job_tools)
         self.can_cancel = self.ops.forms.native or "mcp_task_cancel" in self.tools
+        self.can_update = self.ops.forms.native or "mcp_task_update" in self.tools
         self.jobs: dict[str, tuple[str, str]] = {}
 
     def count_call(self) -> None:
@@ -137,8 +138,26 @@ class Bindings:
         return await self.invoke(CallToolParams(name=name, arguments=kwargs))
 
     async def resume(self, key: int, pending: NeedsInput) -> Any:
-        previous = PendingCall.model_validate(pending.state)
         parent = self.ops.parent.call
+        if isinstance(pending.state, str):
+            ref = pending.state
+            if not self.can_update:
+                raise RuntimeError("Job input unavailable.")
+            replies = {}
+            for name in pending.requests:
+                wire = f"{key}:{name}"
+                action = parent.actions.get(wire, AnswerAction.ACCEPT)
+                replies[name] = {"action": action.value}
+                if action is AnswerAction.ACCEPT:
+                    replies[name]["content"] = parent.answers[wire]
+            update = TaskUpdate(task_id=self.task_id(ref), input_responses=replies)
+
+            async def submit():
+                return tool_value(await self.ops.invoke(update))
+
+            await self.run(replies, submit, resuming=True)
+            return await self.poll(ref)
+        previous = PendingCall.model_validate(pending.state)
         for name in pending.requests:
             wire = f"{key}:{name}"
             if wire in parent.answers:
@@ -193,13 +212,21 @@ class Bindings:
         return job[1]
 
     async def wait(self, ref: str) -> Any:
+        self.count_call()
+        return await self.poll(ref)
+
+    async def poll(self, ref: str) -> Any:
         async def read() -> Any:
             args = TaskGet(task_id=self.task_id(ref), wait=WAIT_STEP)
-            result = await self.ops.invoke(args)
+            try:
+                result = await self.ops.invoke(args)
+            except NeedInput as exc:
+                if not self.can_update:
+                    raise RuntimeError("Job input unavailable.") from None
+                raise NeedInput(exc.requests, ref) from None
             return None if isinstance(result, TaskHandle) else tool_value(result)
 
         # Release the slot between reads so a queued call can cancel the job.
-        self.count_call()
         while (value := await self.run(ref, read, resuming=True)) is None:
             pass
         return value

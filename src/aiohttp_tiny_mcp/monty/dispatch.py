@@ -38,9 +38,12 @@ from aiohttp_tiny_mcp.server.task_tools import (
     TaskFailed,
     TaskGet,
     TaskNotReady,
+    TaskUpdate,
     mcp_task_cancel,
-    mcp_task_get,
+    mcp_task_update,
+    owner_of,
     task_forms,
+    task_result,
 )
 
 DIRECT = "This operation needs input. Call it directly outside code_mode."
@@ -64,7 +67,7 @@ class PendingCall(BaseModel):
 
 
 class ChildExchange(Exchange):
-    job: TaskGet | TaskCancel | None = None
+    job: TaskGet | TaskCancel | TaskUpdate | None = None
 
     async def push(
         self, key: str, request: InputRequest, *, timeout: float | None = None
@@ -98,7 +101,12 @@ class Operations(Dispatcher):
             if isinstance(ex, ChildExchange) and ex.job is not None:
                 if isinstance(ex.job, TaskCancel):
                     return Value(result=CallToolResult.of(await mcp_task_cancel(ex.job, ex)))
-                return Value(result=await mcp_task_get(ex.job, ex))
+                if isinstance(ex.job, TaskUpdate):
+                    return Value(result=CallToolResult.of(await mcp_task_update(ex.job, ex)))
+                record = await self.registry.tasks.wait(ex.job.task_id, owner_of(ex), ex.job.wait)
+                if record.requests:
+                    return NeedsInput(record.requests)
+                return Value(result=task_result(record, ex))
             if ex.call.operation is Operation.CALL_TOOL:
                 if ex.call.target not in self.tools():
                     return Failure(FailureKind.UNKNOWN_TARGET, "Tool unavailable.")
@@ -121,19 +129,31 @@ class Operations(Dispatcher):
 
     async def invoke(
         self,
-        request: CallToolParams | ReadResourceParams | GetPromptParams | TaskGet | TaskCancel,
+        request: CallToolParams
+        | ReadResourceParams
+        | GetPromptParams
+        | TaskGet
+        | TaskCancel
+        | TaskUpdate,
         previous: PendingCall | None = None,
     ) -> BaseModel:
         parent = self.parent
         if parent.cancelled.is_set():
             raise asyncio.CancelledError
         job = None
-        if isinstance(request, TaskGet | TaskCancel):
+        arguments: dict[str, Any]
+        if isinstance(request, TaskGet | TaskCancel | TaskUpdate):
             job = request
-            action = "get" if isinstance(job, TaskGet) else "cancel"
+            if isinstance(job, TaskUpdate):
+                action = "update"
+            else:
+                action = "get" if isinstance(job, TaskGet) else "cancel"
             if self.forms.native:
                 operation = Operation.EXTENSION
-                target, arguments = f"tasks/{action}", {"taskId": job.task_id}
+                target = f"tasks/{action}"
+                arguments = {"taskId": job.task_id}
+                if isinstance(job, TaskUpdate):
+                    arguments["inputResponses"] = job.input_responses
                 params = Params.model_validate(arguments)
             else:
                 operation = Operation.CALL_TOOL
@@ -171,9 +191,15 @@ class Operations(Dispatcher):
         child.sse = parent.sse
         outcome = await self.run(child)
         if isinstance(outcome, NeedsInput):
-            if job is not None:
-                raise RuntimeError("Job unavailable.")
             asked = NeedInput(outcome.requests)
+            if job is not None:
+                if (
+                    isinstance(job, TaskGet)
+                    and (parent.adapter.carries_state or self.pushable(child, asked))
+                    and not self.undeclared(child, asked)
+                ):
+                    raise asked
+                raise RuntimeError("Job input unavailable.")
             if (
                 parent.call.target == "code_mode"
                 and (parent.adapter.carries_state or self.pushable(child, asked))

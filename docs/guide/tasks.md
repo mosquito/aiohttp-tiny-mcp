@@ -4,7 +4,7 @@ A tool that needs a long time can return a task. The call ends at once with a
 handle, the work continues, and the client reads the result later. This is the
 [Tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview)
 of `2026-07-28`. This package gives the same tool to clients of the older
-revisions through two ordinary tools.
+revisions through ordinary tools.
 
 ## Return a task from a tool
 
@@ -164,11 +164,11 @@ acknowledgement. A coroutine that `ex.create_task` started in the process that
 gets the request stops. Work in a different process continues, and its late
 result is dropped.
 
-Over Streamable HTTP, `tasks/get` and `tasks/cancel` must carry the task id in
+Over Streamable HTTP, `tasks/get`, `tasks/update` and `tasks/cancel` must carry the task id in
 the `Mcp-Name` header. The bundled `Client` sets it. A request without the
 header, or with a different value, gets HTTP 400.
 
-A request for `tasks/get` or `tasks/cancel` from a client that did not declare
+A request for these methods from a client that did not declare
 the extension gets error `-32021`. An unknown task id gets error `-32602`.
 
 ### Listen for the state of a task
@@ -208,16 +208,53 @@ The notification goes through the hub. Thus a listener gets the write of a
 different server process. Clients of the older revisions do not get it: they
 poll.
 
+## Ask a question during a task
+
+Pass an async function to `ex.create_task` to receive a task context.
+The function keeps its local variables while the caller decides.
+
+```{code-block} python
+from aiohttp_tiny_mcp import elicit
+from aiohttp_tiny_mcp.extensions.tasks import TaskContext
+
+@registry.tool
+async def review(args: Period, ex: Exchange) -> TaskHandle[str]:
+    async def work(job: TaskContext) -> str:
+        answer = await job.ask("publish", elicit(f"Publish the {args.year} report?"))
+        return "Approved" if answer.accepted else "Skipped"
+
+    return await ex.create_task(work)
+```
+
+The state changes to `input_required`. Both `tasks/get` and
+`notifications/tasks` include `inputRequests`. Use the keys from that map
+when you send the user's answers. For example, to decline one question,
+send the following request.
+
+```{code-block} python
+key = next(iter(state["inputRequests"]))
+await client.request_method("tasks/update", {
+    "taskId": state["taskId"],
+    "inputResponses": {key: {"action": "decline"}},
+})
+```
+
+The reply acknowledges the update. Read the task again for the result.
+Parallel questions can have separate replies. The server ignores unknown
+keys and keys that already have an answer.
+Any node with access to the shared task store can receive the answer.
+The original worker continues the task. The task retention period still applies.
+
 ## What other clients get
 
 Clients of the older revisions, and clients of `2026-07-28` that do not
 declare the extension, get the handle as an ordinary tool result. The text
-tells the model how to continue. Two tools read and cancel the task:
+tells the model how to continue.
 
 - `mcp_task_get(task_id, wait=0)` returns the result of the tool when the task
-  is complete. In each other state the call is a tool error, and the text tells
-  the model the state. `wait` holds the call for that number of seconds while
-  the task is in progress.
+  is complete. It returns early with `inputRequests` when a task needs input.
+  Other states give a tool error. `wait` limits the wait in seconds.
+- `mcp_task_update(task_id, input_responses)` sends the answers.
 - `mcp_task_cancel(task_id)` cancels the task.
 
 <!-- name: async test_tasks; fixtures: serve -->
@@ -297,7 +334,7 @@ Each time is a number of seconds.
 | `retention` | How long a record stays after its last write. The client gets it as `ttlMs`, counted from the creation of the task. | 3600 |
 | `poll_interval` | The interval between two reads that the client gets as `pollIntervalMs`. | 5 |
 | `max_wait` | The longest wait of one `mcp_task_get` call. | 120 |
-| `tools` | Install `mcp_task_get` and `mcp_task_cancel`. `False` releases the two names and leaves only the native form. | `True` |
+| `tools` | Install `mcp_task_get`, `mcp_task_update` and `mcp_task_cancel`. Set `False` to use only native Tasks. | `True` |
 
 Use a shared store before you run more than one worker process. A task whose
 work is longer than `retention` without a write expires while it is in
@@ -313,7 +350,7 @@ id can read the task. The id is random and long.
 
 ## Rules for a handler
 
-**Ask before you create the task.** `ex.ask` and `ex.completion` fail after the
+**Use `job.ask` inside the task.** `ex.ask` and `ex.completion` fail after the
 handler created a task. A question can start the handler again, and the second
 run would create the task again.
 
@@ -338,5 +375,4 @@ until the record expires.
 
 ## What is not included
 
-- Input for a task in progress: `tasks/update` and the `input_required` state.
 - The experimental Tasks of `2025-11-25`. Clients of that revision use the tools.

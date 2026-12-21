@@ -67,6 +67,29 @@ async def slow_compute(args: Compute, ex: Exchange) -> TaskMaybe[str]:
 
 
 @registry.tool
+async def confirm_delete(args: Empty, ex: Exchange) -> TaskHandle[bool]:
+    """Ask for confirmation during the task."""
+
+    async def work(job):
+        return (await job.ask("confirm", elicit("Delete the file?"))).accepted
+
+    return await ex.create_task(work)
+
+
+@registry.tool
+async def multi_input(args: Empty, ex: Exchange) -> TaskHandle[list[bool]]:
+    """Ask two questions in parallel."""
+
+    async def work(job):
+        answers = await asyncio.gather(
+            job.ask("first", elicit("Continue?")), job.ask("second", elicit("Save?"))
+        )
+        return [answer.accepted for answer in answers]
+
+    return await ex.create_task(work)
+
+
+@registry.tool
 async def failing_job(args: Empty, ex: Exchange) -> TaskHandle[str]:
     """Return a tool error as the task result."""
     return await ex.create_task(asyncio.sleep(0, result=CallToolResult.failure("Task failed.")))

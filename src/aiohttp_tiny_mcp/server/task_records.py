@@ -12,11 +12,17 @@ import math
 import secrets
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from aiohttp_tiny_mcp.protocol.core import failure_text
+from aiohttp_tiny_mcp.protocol.core import (
+    Answer,
+    AnswerAction,
+    InputRequest,
+    answer_of,
+    failure_text,
+)
 from aiohttp_tiny_mcp.protocol.models import CallToolResult, TaskHandle, TaskStatus
 from aiohttp_tiny_mcp.storage.namespaces import current
 from aiohttp_tiny_mcp.storage.sessions import SessionStore
@@ -70,6 +76,8 @@ class TaskRecord:
     namespace: str | None
     result: Mapping[str, Any] | None = None
     error: Mapping[str, Any] | None = None
+    requests: dict[str, InputRequest] = field(default_factory=dict)
+    responses: dict[str, Mapping[str, Any]] = field(default_factory=dict)
 
     @property
     def ttl_ms(self) -> int:
@@ -94,6 +102,8 @@ class TaskRecord:
             state["result"] = dict(self.result or {})
         elif self.status is TaskStatus.FAILED:
             state["error"] = dict(self.error or {})
+        elif self.status is TaskStatus.INPUT_REQUIRED:
+            state["inputRequests"] = self.requests
         return state
 
     def data(self) -> dict[str, Any]:
@@ -106,6 +116,8 @@ class TaskRecord:
             "namespace": self.namespace,
             "result": self.result,
             "error": self.error,
+            "requests": self.requests,
+            "responses": self.responses,
         }
 
 
@@ -167,6 +179,8 @@ class TaskRecords:
             namespace=data.get("namespace"),
             result=data.get("result"),
             error=data.get("error"),
+            requests=data.get("requests", {}),
+            responses=data.get("responses", {}),
         )
 
     async def open(self, owner: str | None = None) -> TaskRecord:
@@ -213,7 +227,14 @@ class TaskRecords:
             raise TaskNotFound(task_id)
         return record
 
-    async def change(self, task_id: str, **fields: Any) -> TaskRecord | None:
+    async def change(
+        self,
+        task_id: str,
+        *,
+        question: tuple[str, InputRequest] | None = None,
+        replies: Mapping[str, Mapping[str, Any]] | None = None,
+        **fields: Any,
+    ) -> TaskRecord | None:
         """Write new fields to a task that is not final.
 
         Return the new record. Return None when the task does not exist or is
@@ -227,6 +248,24 @@ class TaskRecords:
             if record.status.is_final():
                 return None
             data = {**record.data(), **fields, "updated": self.clock()}
+            if question is not None:
+                key, request = question
+                data["requests"] = {**record.requests, key: request}
+                data["status"] = TaskStatus.INPUT_REQUIRED
+            elif replies is not None:
+                answers = {k: v for k, v in replies.items() if k in record.requests}
+                if not answers:
+                    return record
+                for reply in answers.values():
+                    AnswerAction(reply.get("action"))
+                    if not isinstance(reply.get("content", {}), Mapping):
+                        raise ValueError("Invalid task answer content.")
+                data["requests"] = {k: v for k, v in record.requests.items() if k not in answers}
+                data["responses"] = {**record.responses, **answers}
+                if not data["requests"]:
+                    data["status"] = TaskStatus.WORKING
+            elif TaskStatus(data["status"]).is_final():
+                data.update(requests={}, responses={})
             data["status"] = TaskStatus(data["status"]).value
             saved = await self.store.save(
                 self.key(task_id),
@@ -290,7 +329,21 @@ class TaskRecords:
         """Cancel a task. Return False when the task does not exist or is already final."""
         return await self.change(task_id, status=TaskStatus.CANCELLED, message=message) is not None
 
-    async def wait(self, task_id: str, owner: str | None = None, seconds: float = 0) -> TaskRecord:
+    async def update(
+        self, task_id: str, owner: str | None, replies: Mapping[str, Mapping[str, Any]]
+    ) -> None:
+        """Accept each reply once, including replies from another worker."""
+        await self.read(task_id, owner)
+        await self.change(task_id, replies=replies)
+
+    async def wait(
+        self,
+        task_id: str,
+        owner: str | None = None,
+        seconds: float = 0,
+        *,
+        answer_key: str | None = None,
+    ) -> TaskRecord:
         """Read a task, and wait up to `seconds` while it is not final.
 
         The wait is not longer than `max_wait`. A write in this process ends
@@ -303,7 +356,10 @@ class TaskRecords:
             changed = self.changed
             record = await self.read(task_id, owner)
             left = deadline - loop.time()
-            if record.status.is_final() or left <= 0:
+            ready = (
+                answer_key in record.responses if answer_key is not None else bool(record.requests)
+            )
+            if ready or record.status.is_final() or left <= 0:
                 return record
             try:
                 await asyncio.wait_for(changed.wait(), min(left, WAIT_STEP))
@@ -366,3 +422,26 @@ class TaskRecords:
         jobs = list(self.jobs.values())
         if jobs:
             await stop(*jobs)
+
+
+@dataclass(frozen=True, slots=True)
+class TaskContext:
+    """Ask the caller for input while task work continues in this process."""
+
+    records: TaskRecords
+    task_id: str
+    owner: str | None
+
+    async def ask(self, key: str, request: InputRequest) -> Answer:
+        """Wait for one reply. A later question can use the same local key."""
+        token = f"{key}:{secrets.token_urlsafe(16)}"
+        if await self.records.change(self.task_id, question=(token, request)) is None:
+            raise asyncio.CancelledError
+        while True:
+            record = await self.records.wait(
+                self.task_id, self.owner, self.records.max_wait, answer_key=token
+            )
+            if record.status.is_final():
+                raise asyncio.CancelledError
+            if token in record.responses:
+                return answer_of(record.responses[token])

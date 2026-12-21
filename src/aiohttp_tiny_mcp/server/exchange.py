@@ -41,6 +41,8 @@ from aiohttp_tiny_mcp.storage.sessions import Session, SessionAccess
 from aiohttp_tiny_mcp.storage.sessions import new_session_id as new_id
 from aiohttp_tiny_mcp.transport.sse import SSEResponse
 
+from .task_records import TaskContext
+
 if TYPE_CHECKING:
     from .registry import Registry
 
@@ -324,18 +326,24 @@ class Exchange:
         self.run_tasks.append(record.id)
         return record.handle()
 
-    async def create_task(self, work: Coroutine[Any, Any, Any]) -> TaskHandle[Any]:
+    async def create_task(
+        self, work: Coroutine[Any, Any, Any] | Callable[[TaskContext], Coroutine[Any, Any, Any]]
+    ) -> TaskHandle[Any]:
         """Create a task, run `work` in this process, and return the handle.
 
         The value that `work` returns becomes the result of the tool. The
-        dependencies of the call are released when the handler returns, thus
-        `work` must open its own.
+        dependencies of the call are released when the handler returns.
+        Pass an async function that accepts a TaskContext to ask for input.
         """
         try:
             handle = await self.create_task_handle()
         except BaseException:
-            work.close()
+            if isinstance(work, Coroutine):
+                work.close()
             raise
+        if not isinstance(work, Coroutine):
+            owner = self.principal.identity if self.principal is not None else None
+            work = work(TaskContext(self.registry.tasks, handle.task_id, owner))
         self.registry.tasks.launch(handle.task_id, work)
         return handle
 

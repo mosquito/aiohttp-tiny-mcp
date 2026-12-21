@@ -68,7 +68,11 @@ async def restore(ex: Exchange, bindings: Bindings) -> Checkpoint | None:
         )
         saved = Checkpoint.model_validate({**ex.state["checkpoint"], "snapshot": raw})
         for pending in saved.pending.values():
-            PendingCall.model_validate(pending.state).parameters()
+            if isinstance(pending.state, str):
+                if pending.state not in saved.jobs:
+                    raise invalid
+            else:
+                PendingCall.model_validate(pending.state).parameters()
     except (KeyError, TypeError, ValueError, EOFError, OSError, zlib.error):
         raise invalid from None
     if (

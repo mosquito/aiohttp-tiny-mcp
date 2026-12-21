@@ -442,6 +442,29 @@ except ToolError as exc:
     assert "No data" in message and value == "done"
 
 
+@pytest.mark.parametrize("adapter", ["2025-11-25", "2026-07-28"])
+async def test_question_from_inside_a_job(adapter):
+    registry = Registry("test", "1", extensions=[Tasks(), CodeMode(max_calls=2)])
+    starts = []
+
+    @registry.tool
+    async def confirm(args: Item, ex: Exchange) -> TaskHandle[str]:
+        async def work(job):
+            starts.append(1)
+            answer = await job.ask("name", elicit("Your name?"))
+            return answer["name"]
+
+        return await ex.create_task(work)
+
+    code = "import tools\njob = await tools.confirm()\nawait job.wait()"
+    async with connect(
+        registry, adapter=adapter, answers={"Your name": {"name": "Maya"}}
+    ) as client:
+        result = await client.call_tool("code_mode", {"code": code})
+        assert isinstance(result, CallToolResult) and result.structured_content == "Maya"
+        assert starts == [1]
+
+
 async def test_resume_jobs_on_another_node(new_store):
     started = []
     code = """

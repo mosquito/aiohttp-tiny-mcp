@@ -156,7 +156,8 @@ the wait.
 
 Enable the Tasks extension on the registry. Clients that declare native
 Tasks can use jobs without helper tools. For the tool form, include
-`mcp_task_get` in the Code Mode tool filter and `mcp_task_cancel` to allow
+`mcp_task_get` in the Code Mode tool filter. Include `mcp_task_update` to
+let `job.wait()` pass questions to the client and `mcp_task_cancel` to allow
 cancellation. Without a reader, the catalogue hides task-only tools and
 shows only the immediate result for `TaskMaybe`. The module name `tasks`
 is reserved.

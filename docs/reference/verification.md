@@ -127,8 +127,8 @@ That API does not implement MCP Apps rendering.
 
 **Parts of the Tasks extension.** Clients can create, poll and cancel tasks
 and [listen for task changes](../guide/tasks.md#listen-for-the-state-of-a-task).
-Input for a task in progress (`tasks/update`) and the experimental Tasks of
-`2025-11-25` are not implemented.
+Clients can also [answer task questions](../guide/tasks.md#ask-a-question-during-a-task).
+The experimental Tasks of `2025-11-25` are not implemented.
 
 **Inbound progress notifications.** The server emits `notifications/progress`
 and never consumes one. A client reports progress only against a request that
