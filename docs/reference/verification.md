@@ -116,9 +116,10 @@ for that revision.
 Skills loader are available; see [Extensions and skills](../guide/extensions.md).
 That API does not implement MCP Apps rendering.
 
-**Parts of the Tasks extension.** [Tasks](../guide/tasks.md) have creation,
-polling and cancellation. Input for a task in progress (`tasks/update`), task
-notifications, and the experimental Tasks of `2025-11-25` are not implemented.
+**Parts of the Tasks extension.** Clients can create, poll and cancel tasks
+and [listen for task changes](../guide/tasks.md#listen-for-the-state-of-a-task).
+Input for a task in progress (`tasks/update`) and the experimental Tasks of
+`2025-11-25` are not implemented.
 
 **Inbound progress notifications.** The server emits `notifications/progress`
 and never consumes one. A client reports progress only against a request that
