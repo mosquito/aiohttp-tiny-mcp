@@ -125,6 +125,42 @@ caller gets an explicit size error.
 To send updates during a call, import `sandbox` and use `await sandbox.progress(1, 2, "Ready")`
 or `await sandbox.log("info", "Ready")`.
 
+## Wait for MCP tasks
+
+When `sandbox.modules()` includes `tasks`, check the tool's `returns` field.
+A tool that always starts a task returns a `Job`. Its `job_result` field
+describes the declared result of `await job.wait()`. A tool that declares
+`TaskMaybe[T]` can return `T | Job`. Both paths give you the same result type.
+
+```{code-block} python
+import asyncio, tools
+from tasks import Job
+
+value = await tools.draft(name="summary")
+summary = await value.wait() if isinstance(value, Job) else value
+jobs = [await tools.build(name=name) for name in ("north", "south")]
+rows = await asyncio.gather(*(job.wait() for job in jobs))
+{"summary": summary, "rows": list(rows)}
+```
+
+The first wait counts as one call. Repeated waits give the same result
+or `ToolError`. A wait occupies the worker and uses the program timeout.
+The outer `code_mode` call returns the program result. A job belongs to
+one program, including any rounds of user input.
+
+To cancel work that you no longer need, call `await job.cancel()`.
+Each request counts as one call. A completed task keeps its result.
+On another node, work can continue after cancellation. The server discards
+its late result. Ending the program or reaching its timeout only stops
+the wait.
+
+Enable the Tasks extension on the registry. Clients that declare native
+Tasks can use jobs without helper tools. For the tool form, include
+`mcp_task_get` in the Code Mode tool filter and `mcp_task_cancel` to allow
+cancellation. Without a reader, the catalogue hides task-only tools and
+shows only the immediate result for `TaskMaybe`. The module name `tasks`
+is reserved.
+
 ## User input
 
 A tool, resource or prompt can [ask the user](asking.md#questions-inside-code-mode)

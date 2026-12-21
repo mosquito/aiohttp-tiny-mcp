@@ -1,4 +1,6 @@
 import asyncio
+import json
+import re
 
 import pytest
 from pydantic import BaseModel
@@ -17,6 +19,7 @@ from aiohttp_tiny_mcp import (
     TaskMaybe,
     TaskStatus,
     TextContent,
+    TextResourceContents,
     elicit,
     elicit_accept,
 )
@@ -84,6 +87,58 @@ now = await tools.draft(name="now")
             {"name": "second"},
         ]
     assert started == ["first", "second"]
+
+
+@pytest.mark.parametrize("helpers", [True, False])
+async def test_job_catalogue_depends_on_the_client(helpers):
+    registry = Registry("test", "1", extensions=[Tasks(tools=helpers), CodeMode()])
+    reports(registry, [])
+
+    @registry.tool
+    async def text(args: Item) -> TaskMaybe[str]:
+        return "now"
+
+    code = """
+import sandbox, tools
+value = await tools.draft()
+if "tasks" in sandbox.modules():
+    from tasks import Job
+    assert isinstance(value, Job)
+    value = await value.wait()
+[sandbox.describe("tools." + name) for name in sandbox.tools()], value, sandbox.modules()
+"""
+    async with serving(registry) as url:
+        for native in (True, False, True):
+            extensions = {TASKS_EXTENSION: {}} if native else {}
+            async with Client(url, pick("2026-07-28"), extensions=extensions) as client:
+                listing = await client.read_resource("code-mode://tools")
+                reply = await client.call_tool("code_mode", {"code": code})
+                assert isinstance(reply, CallToolResult)
+                entries, value, modules = reply.structured_content
+                assert value == {"name": "item"}
+                assert isinstance(listing.contents[0], TextResourceContents)
+                assert entries == json.loads(listing.contents[0].text)
+                tools = {item["name"]: item for item in entries}
+                if native or helpers:
+                    assert "tasks" in modules
+                    assert tools["build"]["returns"] == "Job"
+                    assert tools["build"]["job_result"] == "{name: str}"
+                    assert tools["draft"]["returns"] == "{name: str} | Job"
+                    assert tools["text"]["returns"] == "str | Job"
+                else:
+                    assert "tasks" not in modules and "build" not in tools
+                    assert tools["draft"]["returns"] == "{name: str}"
+                    assert tools["text"]["returns"] == "str"
+
+
+async def test_guide_jobs(run_code):
+    registry = Registry("test", "1", extensions=[Tasks(), CodeMode()])
+    reports(registry, [])
+    code = re.findall(r"```python\n(.*?)```", CodeMode.GUIDE, re.DOTALL)[-1]
+    assert await run_code(registry, code) == {
+        "summary": {"name": "summary"},
+        "rows": [{"name": "north"}, {"name": "south"}],
+    }
 
 
 def queue(registry, ids):

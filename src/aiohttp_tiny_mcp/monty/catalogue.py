@@ -165,6 +165,10 @@ class Catalogue:
                 "await progress(progress, total=None, message=None)"
             ),
         }
+        if bindings.has_jobs:
+            modules["tasks"] = "Use from tasks import Job and await job.wait()."
+            if bindings.can_cancel:
+                modules["tasks"] += " Use await job.cancel() to request cancellation."
         for module, functions in bindings.mode.functions.items():
             modules[module] = ", ".join(sorted(functions))
             for name, fn in functions.items():
@@ -180,10 +184,26 @@ class Catalogue:
                 call = "tools.call"
                 args = (repr(name), *args)
             add("tools", name, f"await {call}({', '.join(args)})", tool.description)
-            if tool.output_schema is not None:
+            entry = groups["tools"][name]
+            schema = tool.task_output_schema if tool.task else tool.output_schema
+            result = None
+            if schema is not None:
                 if tool._code_mode_returns is None:
-                    tool._code_mode_returns = return_type(tool.output_schema)
-                groups["tools"][name]["returns"] = tool._code_mode_returns
+                    tool._code_mode_returns = return_type(schema)
+                result = tool._code_mode_returns
+            elif tool.task or tool.task_optional:
+                kind = tool.bound.task_result
+                if kind in (str, int, float, bool, list, dict):
+                    result = kind.__name__
+            if tool.task:
+                entry["returns"] = "Job"
+                if result:
+                    entry["job_result"] = result
+            elif name in bindings.job_tools:
+                first, newline, definitions = (result or "Any").partition("\n")
+                entry["returns"] = f"{first} | Job{newline}{definitions}"
+            elif result:
+                entry["returns"] = result
         for spec in (*registry.resources_fixed.values(), *registry.resources_templated):
             address = bindings.resource_address(spec)
             if address is not None:

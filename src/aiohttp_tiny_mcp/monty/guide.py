@@ -52,6 +52,26 @@ Use `await` at the top level. Group independent reads with `asyncio.gather`
   `await sandbox.progress(1, 2)` or `await sandbox.log("info", "Ready")`
   after `import sandbox` to send updates.
 
+## Jobs
+
+If `sandbox.modules()` includes `tasks`, a tool can return a `Job`.
+Check `job_result` for its result fields. For `T | Job`, use the value
+directly or wait for the job to give you `T`.
+
+```python
+import asyncio, tools
+from tasks import Job
+
+value = await tools.draft(name="summary")
+summary = await value.wait() if isinstance(value, Job) else value
+jobs = [await tools.build(name=name) for name in ("north", "south")]
+rows = await asyncio.gather(*(job.wait() for job in jobs))
+{"summary": summary, "rows": list(rows)}
+```
+
+Waits use program time. Exit and timeout leave server tasks running.
+To stop an unwanted job, use `await job.cancel()` if permitted.
+
 ## Limits and effects
 
 The program has no direct access to host files, environment variables,
@@ -60,6 +80,7 @@ processes or the network. Operations use your permissions. You cannot call
 
 `sandbox.budget()` gives configured limits. Each call to `sandbox`, `tools`,
 `resources`, `prompts` or an application function counts toward `max_calls`.
+The first wait on a job and each cancellation also count.
 Read data once and loop over its fields locally to save calls. Host calls
 and events such as future resolutions count toward `max_suspensions`.
 Check `concurrency` and the byte limits. Return only the data you need.
