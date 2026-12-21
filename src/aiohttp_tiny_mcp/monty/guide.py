@@ -3,13 +3,11 @@ from .stdlib import STANDARD_MODULES
 DEFAULT_GUIDE = (
     """# Code Mode
 
-Pass Python source in `code`. Each new program starts a fresh sandbox. The last
-expression gives the JSON result. Use string keys. The sandbox ignores `print`.
-To stop early, use `return value` at the top level of the program.
+Pass Python source in `code`. Each program starts in a fresh sandbox.
+The last expression gives the JSON result. Use string keys and finite numbers.
+Use `return value` at the top level to stop early. The sandbox ignores `print`.
 
-## Find available operations
-
-Inspect only the groups you need.
+## Find operations
 
 ```python
 import sandbox
@@ -19,28 +17,22 @@ import sandbox
  "limits": sandbox.budget()}
 ```
 
-Use `sandbox.search("sensor")` to find entries. For signatures and descriptions,
-call `sandbox.describe("tools.read")` with a qualified name, resource URI
-or module name. If a tool declares an output schema, `returns` shows all nested
-fields. The `type` lines describe shared and recursive types. Do not run them.
-Missing entries return `None`.
+Inspect only the groups you need. Find entries with `sandbox.search("sensor")`.
+Check a signature with `sandbox.describe("tools.read")`. `describe` also accepts
+a module name or a resource URI. A missing entry gives `None`. Do not run the
+`type` lines of an entry. Call `tools()`, `search()`, `describe()` and
+`budget()` without `await`.
 
-MCP clients can also read the JSON catalogues at `code-mode://tools`,
-`code-mode://resources`, `code-mode://prompts` and `code-mode://modules`.
+## Analyze data
 
-## Analyze data with the standard library
-
-Available modules include """
+Standard modules include """
     + ", ".join(f"`{name}`" for name in STANDARD_MODULES)
     + """.
 
-Some modules provide only part of the Python API. Use
-`sandbox.describe("statistics")` to see supported functions or
-`sandbox.search("median")` to find a function. Call local data processing
-functions without `await`.
-
-For example, count requests by status and calculate the median response time.
-For CSV text from a tool, use `text.splitlines()` as the input.
+Some modules give only part of the Python API. Check a module with
+`sandbox.describe("statistics")`. Call local functions without `await`.
+For CSV text from a tool, use `text.splitlines(True)` to keep line breaks
+inside fields. For URLs, use `from uri import URL`; see `sandbox.describe("uri")`.
 
 ```python
 import csv
@@ -53,13 +45,7 @@ rows = list(csv.DictReader(lines))
  "median_ms": statistics.median([int(row["ms"]) for row in rows])}
 ```
 
-For URLs, use `from uri import URL`. Its interface is close to `yarl.URL`.
-`URL(text)` gives `scheme`, `user`, `password`, `host`, `port`, `path`,
-`query` and `fragment`. `url / name`, `url % params` and the `with_` methods
-give a new URL. `str(url)` writes the address. A URL in the result appears as
-that text.
-
-## Combine operations
+## Combine calls
 
 Adapt this example to the names and result fields in your catalogue.
 
@@ -72,37 +58,42 @@ rows = await asyncio.gather(tools.read(sensor="north"), tools.read(sensor="south
 {"mean": statistics.mean([row["value"] for row in rows])}
 ```
 
-Use `await` at the top level. Group independent reads with `asyncio.gather`
-(positional arguments only). Await a result before you pass it to another call.
+- Await each call to a tool, resource, prompt or application function.
+  Await a result before you pass it to another call.
+- Pass tool arguments by name. For an exact name, use
+  `await tools.call("find-item", key="a")`.
+- Group independent calls with `asyncio.gather`. Give it positional
+  arguments only.
+- A tool gives structured data if available. Otherwise one text block gives
+  a string, one other block gives an object, and no or many blocks give a list.
+- Use `r = await resources.read("data://item/a")` after `import resources`.
+  Fill in template values first. Read `r["contents"]`.
+- Use `p = await prompts.get("summary", topic="a")` after `import prompts`.
+  Read `p["messages"]`.
 
-- Pass tool arguments by name. Use `await tools.call("find-item", key="a")`
-  for exact names. A tool returns structured data if available, a string
-  for one text block, an object for one binary block or a list for multiple blocks.
-- For large results, prefer paged tools to save memory. Process one page
-  at a time and keep only the summary. For `Cursor[T]`, use
-  `cursor = await tools.orders(...)`. Each
-  `await cursor.next()` reads one page. Stop at `None`. An empty list is a page.
-  To resume, pass `cursor.next_cursor` as `cursor` with the same filters.
-  `await cursor.fetch_all()` returns all remaining items in one list.
-  Use it only if they fit in memory.
-  A cursor in the result appears as text that gives its tool, arguments
-  and token. It has no items. Read the pages before the program ends.
-- Import `resources` and use `await resources.read("data://item/a")`.
-  Fill in template values first. Read the `contents` field of the result.
-- Import `prompts` and use `await prompts.get("summary", topic="a")`.
-  Read the `messages` field of the result.
-- Import application modules and await their functions. Use
-  `await sandbox.progress(1, 2)` or `await sandbox.log("info", "Ready")`
-  after `import sandbox` to send updates.
-- To get the explicit agreement of the user before a step, use
-  `if await sandbox.confirm("Delete 3 items?"):`. It gives `False` if the
-  user declines. It raises `ToolError` if the client cannot ask the user.
+## Read pages
+
+Prefer paged tools for large results. For `Cursor[T]`, use
+`cursor = await tools.orders(...)`. This makes a cursor and does not call the
+tool. Each `await cursor.next()` reads one page. Stop at `None`. An empty list
+is a page. Keep only a summary of each page.
+`await cursor.fetch_all()` gives all remaining items in one list. Use it only
+if they fit in memory.
+
+To continue in a later program, return `cursor.next_cursor`. If it is not
+`None`, pass it as `cursor` with the same filters.
+
+## Ask the user
+
+Tools and application functions can change data. To get the agreement of the
+user before a step, use `if await sandbox.confirm("Delete 3 items?"):`.
+It gives `False` if the user declines or cancels. It raises `ToolError` if the
+client cannot ask the user.
 
 ## Jobs
 
-If `sandbox.modules()` includes `tasks`, a tool can return a `Job`.
-Check `job_result` for its result fields. For `T | Job`, use the value
-directly or wait for the job to give you `T`.
+If `sandbox.modules()` includes `tasks`, a tool can return a `Job`. Check
+`job_result` if the entry has it. For `T | Job`, wait only for a `Job`.
 
 ```python
 import asyncio, tools
@@ -115,32 +106,22 @@ rows = await asyncio.gather(*(job.wait() for job in jobs))
 {"summary": summary, "rows": list(rows)}
 ```
 
-Return `job.id` to keep the MCP task id. In a later program, use
-`from tasks import Job` and `job = Job(id=job_id)` to wait or cancel.
-A job in the result appears as the text `Job(id='...')`.
-Waits use program time. Exit and timeout leave server tasks running.
-To stop an unwanted job, use `await job.cancel()` if permitted.
+To continue in a later program, return `job.id` and use `Job(id=job_id)`.
+Waits use program time. The end of the program and a timeout do not stop
+jobs. `await job.cancel()` requests cancellation, if permitted.
 
-## Limits and effects
+## Limits and writes
 
-By default, the program has no direct access to host files, environment variables,
-processes or the network. Operations use your permissions. You cannot call
-`code_mode` from the program. Tools and application functions can change data.
+`sandbox.budget()` gives the configured limits. By default, the sandbox has no direct
+access to host files, environment variables, processes or the network.
+You cannot call `code_mode` from a program. Positive sleep durations are
+disabled. The timeout includes queue time and host calls.
 
-`sandbox.budget()` gives configured limits. Each call to `sandbox`, `tools`,
-`resources`, `prompts` or an application function counts toward `max_calls`.
-The first wait on a job and each cancellation also count.
-Read data once and loop over its fields locally to save calls. Host calls
-and events such as future resolutions count toward `max_suspensions`.
-Check `concurrency` and the byte limits. Return only the data you need.
-Positive sleep durations are disabled.
-The timeout includes queue time and host calls. The memory limit covers
-interpreter allocations. Host functions run outside that limit.
+Each call to `sandbox`, a tool, `resources`, `prompts` or an application
+function counts toward `max_calls`. Each page read, the first wait for a job
+and each cancellation also count. Return only the data you need.
 
-Catch `ToolError` around a failed operation. This name is an alias for
-`RuntimeError`. If a call needs input, answer through the client. A reply
-resumes the program. Waiting for input does not use program time.
-Send each reply once. A duplicate can repeat writes.
-Errors and timeouts do not undo writes. Check the result before you retry.
+Catch `ToolError` around an operation that can fail. Errors and timeouts do not
+undo writes. Check what changed before you retry.
 """
 )
