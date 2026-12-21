@@ -211,17 +211,11 @@ async def serve_stdio(
                     if item.log_level is None:
                         item.log_level = level[0]
             if pre.is_batch:
-                if (selected.can_push_request and "sampling" in declared) or any(
-                    isinstance(item, Call) and item.operation is Operation.CALL_TOOL
-                    for item in calls
-                ):
-                    # The reader must accept cancellations and sampling replies.
-                    pending = asyncio.create_task(batch(selected, calls))
-                    batches.add(pending)
-                    pending.add_done_callback(batches.discard)
-                    await asyncio.sleep(0)
-                else:
-                    await batch(selected, calls)
+                # Read cancellations and replies while the batch runs.
+                pending = asyncio.create_task(batch(selected, calls))
+                batches.add(pending)
+                pending.add_done_callback(batches.discard)
+                await asyncio.sleep(0)
                 continue
             for item in calls:
                 if isinstance(item, DecodeFailure):

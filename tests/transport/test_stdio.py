@@ -8,6 +8,7 @@ import os
 import sys
 import warnings
 from collections.abc import Mapping
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -185,42 +186,11 @@ class CountingAdapterSet(AdapterSet):
         return super().select(pre)
 
 
-async def test_batch_line_has_one_response_array(registry):
-    ping = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
-    ready = {"jsonrpc": "2.0", "method": "notifications/initialized"}
-    reader = feed(
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {"protocolVersion": "2025-03-26"},
-        },
-        [ready],
-        [ping, ready, {**ping, "id": 3, "method": "unknown"}],
-        [ping],
-    )
-    outputs = []
-    await serve_stdio(registry, reader, outputs.append)
-    init, replies, single = outputs
-    assert init["id"] == 1
-    assert [reply["id"] for reply in replies] == [2, 3]
-    assert replies[0]["result"] == {}
-    assert replies[1]["error"]["code"] == -32601
-    assert single == [replies[0]]
-
-
-async def test_cancelling_a_batch_item_keeps_sibling_replies():
-    registry = Registry("test", "1")
-    started = asyncio.Event()
-
-    @registry.tool
-    async def slow(args: Nothing):
-        started.set()
-        await asyncio.Event().wait()
-
+@asynccontextmanager
+async def batch_server(registry, **options):
     reader = asyncio.StreamReader()
     output = asyncio.Queue()
-    server = asyncio.create_task(serve_stdio(registry, reader, output.put_nowait))
+    server = asyncio.create_task(serve_stdio(registry, reader, output.put_nowait, **options))
 
     def send(message):
         reader.feed_data((json.dumps(message) + "\n").encode())
@@ -235,18 +205,54 @@ async def test_cancelling_a_batch_item_keeps_sibling_replies():
             }
         )
         assert (await output.get())["id"] == 1
+        yield send, output
+    finally:
+        reader.feed_eof()
+        await server
+
+
+async def test_batch_line_has_one_response_array(registry):
+    ping = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+    ready = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    async with batch_server(registry) as (send, output):
+        send([ready])
+        send([ping, ready, {**ping, "id": 3, "method": "unknown"}])
+        replies = await output.get()
+        assert [reply["id"] for reply in replies] == [2, 3]
+        assert replies[0]["result"] == {}
+        assert replies[1]["error"]["code"] == -32601
+        send([ping])
+        assert await output.get() == [replies[0]]
+    assert output.empty()
+
+
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        ("tools/call", {"name": "slow"}),
+        ("resources/read", {"uri": "file://slow"}),
+    ],
+)
+async def test_cancelling_a_batch_item_keeps_sibling_replies(method, params):
+    registry = Registry("test", "1")
+    started = asyncio.Event()
+
+    @registry.resource("file://slow")
+    @registry.tool
+    async def slow(args: Nothing):
+        started.set()
+        await asyncio.Event().wait()
+
+    async with batch_server(registry) as (send, output):
         send(
             [
-                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "slow"}},
+                {"jsonrpc": "2.0", "id": 2, "method": method, "params": params},
                 {"jsonrpc": "2.0", "id": 3, "method": "ping"},
             ]
         )
         await started.wait()
         send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 2}})
         assert [reply["id"] for reply in await output.get()] == [3]
-    finally:
-        reader.feed_eof()
-        await server
 
 
 async def test_adapter_is_selected_once_per_session(registry):
