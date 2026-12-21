@@ -816,6 +816,7 @@ Call `sandbox.budget()` to inspect configured limits. Set these options on `Code
 | `user_concurrency` | 4 | Programs of one authenticated identity that run at the same time, in each server process |
 | `timeout` | 60 s | Time in the worker queue, the program and host calls. The timer stops for user input. |
 | `turn_timeout` | 0.5 s | Computation between two host calls. Host calls and user input do not count. |
+| `time_source` | Automatic | Clock of `turn_timeout` and interpreter time: `"cpu"` on Linux, `"wall"` on other systems |
 | `memory_limit` | 64 MiB | Interpreter allocations |
 | `max_code_bytes` | 64 KiB | UTF-8 source |
 | `max_argument_bytes` | 256 KiB | JSON arguments per call |
@@ -843,6 +844,16 @@ the count again. In 0.5 s, a program can run a double `for` loop over about
 than `timeout` has the effect of `timeout`. The limit applies to each program,
 so it is the same on one server process, on several processes and on several
 hosts.
+
+`time_source` selects the clock that measures the work of the interpreter.
+With `"cpu"`, a program gets its full `turn_timeout` of processor time even
+when other programs keep all processors busy. Monty supports `"cpu"` only on
+Linux, so the default is `"cpu"` on Linux and `"wall"` on other systems. Set
+`"wall"` to measure elapsed time. The program `timeout` that includes host
+calls and the worker queue always uses elapsed time. A supplied `pool` has its
+own clock, so `time_source` cannot be set with it. Each server process makes
+its own pool with this clock, so the setting is the same on one process, on
+several processes and on several hosts with the same operating system.
 
 `user_concurrency` limits the programs of one authenticated identity that
 run at the same time, with any pool. Another program of that identity waits

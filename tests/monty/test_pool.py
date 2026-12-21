@@ -1,6 +1,7 @@
 import asyncio
 import os
 import signal
+import sys
 
 import pytest
 
@@ -23,9 +24,42 @@ def test_pool_settings():
         CodeMode(pool=pool, max_processes=32)
     with pytest.raises(ValueError):
         CodeMode(max_processes=0)
+    with pytest.raises(ValueError, match="pool or time_source"):
+        CodeMode(pool=pool, time_source="wall")
+    with pytest.raises(ValueError):
+        CodeMode(time_source="disk")
     mode = CodeMode(pool=pool, timeout=5)
     assert mode.limits.budget()["timeout"] == 5
     assert "max_processes" not in mode.limits.budget()
+    assert "time_source" not in mode.limits.budget()
+
+
+@pytest.mark.parametrize(
+    ("platform", "option", "expected"),
+    [
+        ("linux", None, "cpu"),
+        ("darwin", None, "wall"),
+        ("win32", None, "wall"),
+        ("linux", "wall", "wall"),
+        ("darwin", "wall", "wall"),
+    ],
+)
+def test_time_source(monkeypatch, platform, option, expected):
+    monkeypatch.setattr("sys.platform", platform)
+    mode = CodeMode(time_source=option)
+    assert mode.limits.time_source == mode.limits.budget()["time_source"] == expected
+    registry = Registry("test", "1", extensions=[mode])
+    assert registry.code_mode.time_source == expected
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="Monty measures CPU time only on Linux."
+)
+async def test_cpu_time_stops_a_loop():
+    registry = server(time_source="cpu", timeout=10, turn_timeout=0.2)
+    async with connect(registry) as client:
+        result = await client.call_tool("code_mode", {"code": "while True:\n    pass\n"})
+    assert result.is_error and "timed out" in result.content[0].text
 
 
 async def test_borrowed_pool():

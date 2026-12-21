@@ -7,7 +7,7 @@ import json
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, nullcontext
-from typing import Any
+from typing import Any, Literal
 from weakref import WeakValueDictionary
 
 from aiohttp_tiny_mcp.server.request_state import RequestStates
@@ -73,11 +73,13 @@ class Runtime:
         pool: monty.AsyncMonty | None,
         pool_owner: bool,
         user_concurrency: int,
+        time_source: Literal["wall", "cpu"],
     ) -> None:
         self.states = SnapshotStates(states.store, min(states.ttl_seconds, 60))
         self.addresses = addresses
         self.max_processes = max_processes
         self.user_concurrency = user_concurrency
+        self.time_source = time_source
         self.timeout = timeout
         self.supplied_pool = pool
         self.pool_owner = pool_owner
@@ -98,6 +100,7 @@ class Runtime:
                         max_processes=self.max_processes,
                         checkout_timeout=self.timeout,
                         request_timeout=self.timeout,
+                        execution_clock=self.time_source,
                     )
                 elif self._pools:
                     raise ValueError("Use the supplied pool on one event loop.")

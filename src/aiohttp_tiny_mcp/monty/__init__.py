@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Set
-from typing import Any, ClassVar, TypeVar
+from typing import Any, ClassVar, Literal, TypeVar
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, PositiveFloat, PositiveInt
@@ -25,6 +26,7 @@ F = TypeVar("F", bound=Callable[..., Any])
 class Limits(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True, allow_inf_nan=False)
     max_processes: PositiveInt | None
+    time_source: Literal["wall", "cpu"] | None
     max_calls: PositiveInt
     max_suspensions: PositiveInt | None
     concurrency: PositiveInt
@@ -95,6 +97,7 @@ class CodeMode(Extension):
         pool: monty.AsyncMonty | None = None,
         pool_owner: bool = False,
         max_processes: int | None = None,
+        time_source: Literal["wall", "cpu"] | None = None,
         max_calls: int = 1024,
         max_suspensions: int | None = None,
         concurrency: int = 8,
@@ -112,8 +115,13 @@ class CodeMode(Extension):
             raise TypeError("Use a boolean for pool_owner.")
         if pool is not None and max_processes is not None:
             raise ValueError("Set either pool or max_processes.")
+        if pool is not None and time_source is not None:
+            raise ValueError("Set either pool or time_source.")
         if pool is None and max_processes is None:
             max_processes = 32
+        if pool is None and time_source is None:
+            # Monty supports CPU time only on Linux.
+            time_source = "cpu" if sys.platform.startswith("linux") else "wall"
         self.pool = pool
         self.pool_owner = pool is None or pool_owner
         publish(self)
@@ -126,6 +134,7 @@ class CodeMode(Extension):
                 self.function(module=module, name=name)(fn)
         self.limits = Limits(
             max_processes=max_processes,
+            time_source=time_source,
             max_calls=max_calls,
             max_suspensions=max_suspensions,
             concurrency=concurrency,
@@ -167,6 +176,7 @@ class CodeMode(Extension):
             pool=self.pool,
             pool_owner=self.pool_owner,
             user_concurrency=self.limits.user_concurrency,
+            time_source=self.limits.time_source or "wall",
         )
 
     async def run(self, ex: Exchange, program_id: str, execute: Execute) -> Any:
