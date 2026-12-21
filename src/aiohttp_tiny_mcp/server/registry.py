@@ -158,6 +158,12 @@ class Registry:
             if any(name in spec.methods for spec in self.extensions.values()):
                 raise ValueError(f"duplicate extension method: {name}")
             self.check(name, bound)
+        for method, bound in extension.inbound.items():
+            if any(adapter.operation_for(method) is not None for adapter in adapters):
+                raise ValueError(f"extension cannot replace protocol method: {method}")
+            if any(method in spec.inbound for spec in self.extensions.values()):
+                raise ValueError(f"duplicate inbound notification: {method}")
+            self.check(method, bound)
         for method in extension.notifications:
             if any(adapter.operation_for(method) is not None for adapter in adapters):
                 raise ValueError(f"extension cannot broadcast a protocol notification: {method}")

@@ -295,13 +295,16 @@ class Dispatcher:
     async def call_extension(self, ex: Exchange) -> Outcome:
         method = ex.call.target or ""
         for extension in self.registry.extensions.values():
-            bound = extension.methods.get(method)
+            handlers = extension.inbound if ex.call.is_notification else extension.methods
+            bound = handlers.get(method)
             if bound is None or not extension.serves(ex.adapter.version):
                 continue
             try:
                 value = await bound.call(dict(ex.call.arguments), ex)
             except ValidationError as e:
                 return Failure(FailureKind.INVALID_PARAMS, str(e))
+            if ex.call.is_notification:
+                return Value(result=EmptyResult())
             if isinstance(value, ResultModel):
                 return Value(result=value)
             if isinstance(value, BaseModel):

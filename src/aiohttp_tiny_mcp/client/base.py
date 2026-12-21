@@ -285,7 +285,10 @@ class BaseClient(ABC):
             raise ClientError(error["code"], str(error.get("message", "")), error.get("data"))
         return body["result"]
 
-    async def notify(self, method: str, params: Params) -> None:
+    async def notify(self, method: str, params: Params | Mapping[str, Any]) -> None:
+        """Send a notification without a request id or reply."""
+        if not isinstance(params, Params):
+            params = Params.model_validate(dict(params))
         params = self.adapter.client_decorate_params(params, self.profile)
         envelope = {"jsonrpc": "2.0", "method": method, "params": params.wire()}
         await self.send_notification(envelope, method=method)

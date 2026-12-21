@@ -164,7 +164,8 @@ class Adapter(ABC):
         operation = self.operation_for(msg.method)
         if operation is None and registry is not None:
             if any(
-                msg.method in spec.methods and spec.serves(self.version)
+                msg.method in (spec.inbound if msg.is_notification else spec.methods)
+                and spec.serves(self.version)
                 for spec in registry.extensions.values()
             ):
                 operation = Operation.EXTENSION
@@ -178,8 +179,6 @@ class Adapter(ABC):
         self.check_params(params)
         call = self.build_call(operation, msg, params)
         if operation is Operation.EXTENSION:
-            if msg.is_notification:
-                raise Rejected(Failure(FailureKind.MALFORMED, "extension requests require an id"))
             call.target = msg.method
             call.arguments = {key: value for key, value in msg.params.items() if key != "_meta"}
         return call

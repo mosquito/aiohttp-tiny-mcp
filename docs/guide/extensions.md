@@ -73,14 +73,37 @@ identity metadata.
 
 Invalid handler arguments produce JSON-RPC error `-32602`. To report a specific
 protocol failure, raise `Rejected(Failure(...))` from `aiohttp_tiny_mcp.protocol.core`.
-Unexpected exceptions produce `-32603`. Extension methods are requests and require
-an id; extension notification handlers are not supported.
+Unexpected exceptions produce `-32603`. An extension request needs an id.
 
 The argument model receives method fields, including `inputResponses` and
 `requestState`. Read protocol metadata through `Exchange` and the restored
 state on a retry through `Exchange.state`.
 
 Use an injected `Principal` for [method-specific authorization](auth.md#handler-permissions).
+
+## Receive a notification
+
+Register a handler before you install the extension. The handler receives
+validated arguments and can use the same dependencies as a request handler.
+
+```{code-block} python
+received = set()
+
+
+class Receipt(BaseModel):
+    number: int
+
+
+@extension.on_notification("notifications/catalog/ack")
+async def acknowledge(args: Receipt) -> None:
+    received.add(args.number)
+```
+
+Send the notification with
+`await client.notify("notifications/catalog/ack", {"number": 7})`.
+The server sends no JSON-RPC reply, even for invalid arguments. Use a request
+if the client needs confirmation. Use `extension.notification()` to declare
+broadcasts from the server.
 
 ## Bundle resources
 

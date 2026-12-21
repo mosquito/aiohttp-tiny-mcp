@@ -84,6 +84,7 @@ class ExtensionSpec:
     tools: Mapping[str, ToolSpec] = dataclasses.field(default_factory=dict)
     #: The keys of the extension in the filter of `subscriptions/listen`.
     listens: Mapping[str, ListenKey] = dataclasses.field(default_factory=dict)
+    inbound: Mapping[str, Bound] = dataclasses.field(default_factory=dict)
 
     def serves(self, version: str) -> bool:
         """Tell if a client of this revision gets the extension."""
@@ -136,6 +137,7 @@ class Extension:
         self.capabilities = deepcopy(dict(capabilities or {}))
         self.min_revision = min_revision
         self.methods: dict[str, Bound] = {}
+        self.inbound: dict[str, Bound] = {}
         self.resources: dict[str, ResourceSpec] = {}
         self.tools: dict[str, ToolSpec] = {}
         #: Methods `Registry.broadcast` may send, each with the params field that
@@ -187,6 +189,18 @@ class Extension:
                 raise ValueError(f"duplicate listen key: {listen}")
             self.listens[listen] = ListenKey(method, accept)
         self.notifications[method] = topic
+
+    def on_notification(self, method: str, fn: Callable[..., Awaitable[None]] | None = None):
+        """Receive a notification from the client. The handler gets validated arguments."""
+        check_notification(method, None)
+
+        def register(fn: Callable[..., Awaitable[None]]):
+            if method in self.inbound:
+                raise ValueError(f"duplicate inbound notification: {method}")
+            self.inbound[method] = Bound.of(fn)
+            return fn
+
+        return register(fn) if fn is not None else register
 
     def method(self, name: str, fn: Callable[..., Awaitable[Any]] | None = None):
         """Register an async handler whose first argument is a Pydantic model.
@@ -256,6 +270,9 @@ class Extension:
                 {name: bound.model_copy(deep=True) for name, bound in self.methods.items()}
             ),
             notifications=MappingProxyType(dict(self.notifications)),
+            inbound=MappingProxyType(
+                {name: bound.model_copy(deep=True) for name, bound in self.inbound.items()}
+            ),
             listens=MappingProxyType(dict(self.listens)),
             tools=MappingProxyType(
                 {name: spec.model_copy(deep=True) for name, spec in self.tools.items()}

@@ -72,6 +72,36 @@ async def test_extension_methods_use_metadata_validation_and_dependencies(transp
         assert unknown.value.code == -32601
 
 
+@pytest.mark.parametrize("transport", [connect, over_http])
+@pytest.mark.parametrize("version", ["2025-03-26", "2026-07-28"])
+async def test_inbound_notification(transport, version):
+    registry = Registry("test", "1")
+    extension = Extension("example.org/events")
+    method = "notifications/events/ack"
+    seen = []
+
+    @extension.on_notification(method)
+    async def acknowledge(args: Input, ex: Exchange):
+        seen.append((args.value, ex.call.id))
+
+    registry.extension(extension)
+    extension.inbound.clear()
+    async with transport(registry, adapter=version) as client:
+        await client.notify(method, {"value": "invalid"})
+        await client.notify(method, {"value": 7})
+        with pytest.raises(ClientError) as error:
+            await client.request_method(method, {"value": 8})
+        assert error.value.code == -32601
+        assert seen == [(7, None)]
+
+    duplicate = Extension("example.org/other")
+    duplicate.on_notification(method, acknowledge)
+    with pytest.raises(ValueError, match="duplicate inbound"):
+        registry.extension(duplicate)
+    with pytest.raises(ValueError, match="protocol notification"):
+        duplicate.on_notification("notifications/progress", acknowledge)
+
+
 def test_registration_is_atomic_and_reserves_protocol_methods():
     registry = Registry("registration", "1")
 

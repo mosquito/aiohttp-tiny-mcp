@@ -239,7 +239,9 @@ async def serve_stdio(
                     and item.operation is Operation.CALL_TOOL
                     and item.target == "code_mode"
                 )
-                if not (selected.can_ask or ex.can_ask or ex.can_push_request or program):
+                if (item.is_notification and item.operation is Operation.EXTENSION) or not (
+                    selected.can_ask or ex.can_ask or ex.can_push_request or program
+                ):
                     attach(ex)
                     outcome = await dispatcher.run(ex)
                     if not item.is_notification:
