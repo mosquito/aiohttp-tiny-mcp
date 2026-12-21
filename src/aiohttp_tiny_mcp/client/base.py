@@ -8,6 +8,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from pydantic import ValidationError
+
 from aiohttp_tiny_mcp.protocol.adapter import Adapter
 from aiohttp_tiny_mcp.protocol.core import (
     ClientProfile,
@@ -34,6 +36,7 @@ from aiohttp_tiny_mcp.protocol.models import (
     ListResourceTemplatesResult,
     ListToolsResult,
     MethodFilter,
+    Page,
     Params,
     PromptDef,
     ReadResourceParams,
@@ -411,6 +414,49 @@ class BaseClient(ABC):
             # A task or a request for input is returned as it arrived.
             return result
         return CallToolResult.model_validate(result)
+
+    async def iter_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        tool_definition: ToolDef | None = None,
+    ) -> AsyncIterator[Any]:
+        """Yield items from a paged tool. Request each page only when needed."""
+        params = arguments.copy()
+        while True:
+            result = await self.call_tool(name, params, tool_definition=tool_definition)
+            if self.task(result) is not None:
+                raise ClientError(
+                    -32000, f"Tool {name!r} returned a task instead of a page", result
+                )
+            if isinstance(result, dict):
+                raise ClientError(
+                    -32000, f"Tool {name!r} requires input with no matching callback", result
+                )
+            if result.is_error:
+                message = " ".join(
+                    block.text for block in result.content if isinstance(block, TextContent)
+                )
+                raise ClientError(-32000, message or f"{name} failed")
+            try:
+                if result.structured_content is not None:
+                    page = Page.model_validate(result.structured_content)
+                elif len(result.content) == 1 and isinstance(result.content[0], TextContent):
+                    page = Page.model_validate_json(result.content[0].text)
+                else:
+                    raise ClientError(-32000, f"Tool {name!r} did not return a page")
+            except ValidationError as exc:
+                raise ClientError(-32000, f"Tool {name!r} returned an invalid page") from exc
+            del result
+            if page.next_cursor is not None and page.next_cursor == params.get("cursor"):
+                raise ClientError(-32000, f"Tool {name!r} repeated the cursor")
+            for item in page.items:
+                yield item
+            if page.next_cursor is None:
+                return
+            params["cursor"] = page.next_cursor
+            del page
 
     def task(self, result: CallToolResult | dict[str, Any]) -> ClientTask | None:
         """Get the task from a tool reply. An immediate result has no task."""
