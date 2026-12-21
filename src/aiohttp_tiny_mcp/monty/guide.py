@@ -5,6 +5,7 @@ DEFAULT_GUIDE = (
 
 Pass Python source in `code`. Each new program starts a fresh sandbox. The last
 expression gives the JSON result. Use string keys. The sandbox ignores `print`.
+To stop early, use `return value` at the top level of the program.
 
 ## Find available operations
 
@@ -52,6 +53,12 @@ rows = list(csv.DictReader(lines))
  "median_ms": statistics.median([int(row["ms"]) for row in rows])}
 ```
 
+For URLs, use `from uri import URL`. Its interface is close to `yarl.URL`.
+`URL(text)` gives `scheme`, `user`, `password`, `host`, `port`, `path`,
+`query` and `fragment`. `url / name`, `url % params` and the `with_` methods
+give a new URL. `str(url)` writes the address. A URL in the result appears as
+that text.
+
 ## Combine operations
 
 Adapt this example to the names and result fields in your catalogue.
@@ -78,6 +85,8 @@ Use `await` at the top level. Group independent reads with `asyncio.gather`
   To resume, pass `cursor.next_cursor` as `cursor` with the same filters.
   `await cursor.fetch_all()` returns all remaining items in one list.
   Use it only if they fit in memory.
+  A cursor in the result appears as text that gives its tool, arguments
+  and token. It has no items. Read the pages before the program ends.
 - Import `resources` and use `await resources.read("data://item/a")`.
   Fill in template values first. Read the `contents` field of the result.
 - Import `prompts` and use `await prompts.get("summary", topic="a")`.
@@ -85,6 +94,9 @@ Use `await` at the top level. Group independent reads with `asyncio.gather`
 - Import application modules and await their functions. Use
   `await sandbox.progress(1, 2)` or `await sandbox.log("info", "Ready")`
   after `import sandbox` to send updates.
+- To get the explicit agreement of the user before a step, use
+  `if await sandbox.confirm("Delete 3 items?"):`. It gives `False` if the
+  user declines. It raises `ToolError` if the client cannot ask the user.
 
 ## Jobs
 
@@ -105,6 +117,7 @@ rows = await asyncio.gather(*(job.wait() for job in jobs))
 
 Return `job.id` to keep the MCP task id. In a later program, use
 `from tasks import Job` and `job = Job(id=job_id)` to wait or cancel.
+A job in the result appears as the text `Job(id='...')`.
 Waits use program time. Exit and timeout leave server tasks running.
 To stop an unwanted job, use `await job.cancel()` if permitted.
 

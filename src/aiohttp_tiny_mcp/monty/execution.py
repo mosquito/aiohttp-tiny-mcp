@@ -18,6 +18,7 @@ from aiohttp_tiny_mcp.server.tasks import stop
 
 from .bindings import Bindings
 from .dispatch import PendingCall
+from .dispatch import pending as read_pending
 from .runtime import Runtime, bounded_json, monty
 from .snapshots import unpack
 
@@ -71,7 +72,9 @@ async def restore(ex: Exchange, bindings: Bindings) -> Checkpoint | None:
         saved = Checkpoint.model_validate({**ex.state["checkpoint"], "snapshot": raw})
         for pending in saved.pending.values():
             if not isinstance(pending.state, str):
-                PendingCall.model_validate(pending.state).parameters()
+                call = read_pending(pending.state)
+                if isinstance(call, PendingCall):
+                    call.parameters()
     except (KeyError, TypeError, ValueError, EOFError, OSError, zlib.error):
         raise invalid from None
     if (

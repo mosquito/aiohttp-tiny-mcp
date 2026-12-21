@@ -17,6 +17,7 @@ from aiohttp_tiny_mcp import (
     Page,
     TaskHandle,
     TextContent,
+    elicit,
 )
 from aiohttp_tiny_mcp.protocol.core import LOG_LEVELS, AnswerAction
 from aiohttp_tiny_mcp.protocol.models import CallToolParams, GetPromptParams, ReadResourceParams
@@ -26,62 +27,18 @@ from aiohttp_tiny_mcp.server.task_records import WAIT_STEP
 from aiohttp_tiny_mcp.server.task_tools import TaskCancel, TaskGet, TaskUpdate
 
 from .catalogue import Catalogue, attribute
-from .dispatch import Operations, PendingCall
+from .dispatch import Operations, PendingCall, PendingConfirm
+from .dispatch import pending as read_pending
 from .functions import Function
+from .lib import SOURCES, uri
 from .runtime import bounded_json, error_message, monty
 
 if TYPE_CHECKING:
     from . import CodeMode
 
-TASKS_MODULE = """
-import asyncio
-import _jobs
-
-pending = {}
-
-class Job:
-    def __init__(self, id):
-        if not isinstance(id, str) or not id:
-            raise RuntimeError("Job unavailable.")
-        self.id = id
-
-    async def wait(self):
-        if self.id not in pending:
-            pending[self.id] = asyncio.create_task(_jobs.wait(self.id))
-        return await pending[self.id]
-
-    async def cancel(self):
-        return await _jobs.cancel(self.id)
-
-def unpack(pair):
-    task_id, value = pair
-    return value if task_id is None else Job(id=task_id)
-"""
-
-CURSOR_SOURCE = """
-class {cursor}:
-    def __init__(self, name, arguments):
-        self.name = name
-        self.arguments = arguments
-        self.next_cursor = arguments.get("cursor")
-        self.done = False
-
-    async def next(self):
-        if self.done:
-            return None
-        import _tools
-        items, token = await _tools.call(self.name, **self.arguments)
-        self.next_cursor = token
-        self.done = token is None
-        self.arguments["cursor"] = token
-        return items
-
-    async def fetch_all(self):
-        items = []
-        while (page := await self.next()) is not None:
-            items.extend(page)
-        return items
-"""
+CURSOR_FIELDS = frozenset({"name", "arguments", "next_cursor", "done"})
+URL_FIELDS = frozenset(uri.URL.__dataclass_fields__)
+QUERY_FIELDS = frozenset(uri.Query.__dataclass_fields__)
 
 
 def tool_value(result: BaseModel) -> Any:
@@ -169,7 +126,10 @@ class Bindings:
 
             await self.run(replies, submit, resuming=True)
             return await self.poll(task_id)
-        previous = PendingCall.model_validate(pending.state)
+        previous = read_pending(pending.state)
+        if isinstance(previous, PendingConfirm):
+            action = parent.actions.get(f"{key}:confirm", AnswerAction.ACCEPT)
+            return action is AnswerAction.ACCEPT
         for name in pending.requests:
             wire = f"{key}:{name}"
             if wire in parent.answers:
@@ -310,6 +270,27 @@ class Bindings:
             lambda: self.ops.parent.progress(progress, total, message),
         )
 
+    async def confirm(self, *args: Any) -> bool:
+        """Ask the user to agree. Return False if the user declines or cancels."""
+        message = args[0] if len(args) == 1 else None
+        if not isinstance(message, str) or not message:
+            raise RuntimeError("Use sandbox.confirm(message) with a message that is not empty.")
+
+        async def ask() -> bool:
+            parent = self.ops.parent
+            asked = NeedInput(
+                {"confirm": elicit(message)}, PendingConfirm(confirm=message).model_dump()
+            )
+            if (
+                parent.call.target != "code_mode"
+                or not (parent.adapter.carries_state or self.ops.pushable(parent, asked))
+                or parent.missing_capabilities(asked.requests.values())
+            ):
+                raise RuntimeError("This connection cannot ask the user.")
+            raise asked
+
+        return await self.run(message, ask)
+
     async def log(self, level: str, data: Any) -> None:
         if level not in LOG_LEVELS:
             raise RuntimeError("Invalid log level.")
@@ -323,16 +304,61 @@ class Bindings:
         if name == "Path.read_text":
             if args[0] == self.cwd / "tools.py":
                 return self.tools_module()
-            if self.has_jobs and args[0] == self.cwd / "tasks.py":
-                return TASKS_MODULE
-            # Monty checks for a package before it loads a module.
-            if args[0] == self.cwd / "tools/__init__.py" or (
-                self.has_jobs and args[0] == self.cwd / "tasks/__init__.py"
-            ):
+            for module, source in SOURCES.items():
+                if module == "tasks" and not self.has_jobs:
+                    continue
+                if args[0] == self.cwd / f"{module}.py":
+                    return source
+                # Monty checks for a package before it loads a module.
+                if args[0] == self.cwd / module / "__init__.py":
+                    return monty.NOT_HANDLED
+            if args[0] == self.cwd / "tools/__init__.py":
                 return monty.NOT_HANDLED
         if self.os is not None:
             return self.os(name=name, args=args, **kwargs)
         return monty.NOT_HANDLED
+
+    def output(self, value: Any) -> Any:
+        """Replace each cursor, job and URL in the program output with its text.
+
+        The query of a URL becomes its list of pairs.
+        """
+        if isinstance(value, dict):
+            return {key: self.output(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self.output(item) for item in value]
+        if not isinstance(value, monty.MontyClassProxy):
+            return value
+        fields = value.attributes
+        if self.has_jobs and value.name == "Job" and fields.keys() == {"id"}:
+            return f"Job(id={fields['id']!r})"
+        if value.name == "URL" and fields.keys() == URL_FIELDS:
+            try:
+                return uri.compose(
+                    fields["scheme"],
+                    fields["raw_user"],
+                    fields["raw_password"],
+                    fields["host"],
+                    fields["port"],
+                    fields["raw_path"],
+                    fields["raw_query_string"],
+                    fields["raw_fragment"],
+                )
+            except (TypeError, AttributeError):
+                return value
+        if value.name == "Query" and fields.keys() == QUERY_FIELDS:
+            return self.output(fields["pairs"])
+        if (
+            value.name != "Cursor"
+            or fields.keys() != CURSOR_FIELDS
+            or not isinstance(fields["arguments"], dict)
+        ):
+            return value
+        arguments = {key: item for key, item in fields["arguments"].items() if key != "cursor"}
+        return (
+            f"Cursor(tool={fields['name']!r}, arguments={arguments!r}, "
+            f"cursor={fields['next_cursor']!r}, done={fields['done']!r})"
+        )
 
     def tools_module(self) -> str:
         # Monty starts external calls immediately. A sandbox coroutine waits for await.
@@ -342,18 +368,19 @@ class Bindings:
             else "    return value\n"
         )
         paged = tuple((name,) for name, tool in self.tools.items() if tool.paged)
-        cursor = "Cursor"
-        while cursor in self.tool_functions:
-            cursor += "_"
-        source = [CURSOR_SOURCE.format(cursor=cursor)] if paged else []
+        source = []
         for key in self.tool_functions:
             source.append(f"async def {key}(*args, **kwargs):\n")
             if key == "call" and paged:
                 source.append(
-                    f"    if args in {paged!r}:\n        return {cursor}(args[0], kwargs)\n"
+                    f"    if args in {paged!r}:\n"
+                    "        import _cursor\n        return _cursor.Cursor(args[0], kwargs)\n"
                 )
             elif key in self.tools and self.tools[key].paged:
-                source.append(f"    if not args:\n        return {cursor}({key!r}, kwargs)\n")
+                source.append(
+                    "    if not args:\n"
+                    f"        import _cursor\n        return _cursor.Cursor({key!r}, kwargs)\n"
+                )
             source.append(
                 f"    import _tools\n    value = await _tools.{key}(*args, **kwargs)\n{unpack}"
             )
@@ -372,6 +399,7 @@ class Bindings:
             "sandbox": monty.ExternalModule(
                 {
                     "progress": self.progress,
+                    "confirm": self.confirm,
                     "log": self.log,
                     **Catalogue(self).api(),
                 }

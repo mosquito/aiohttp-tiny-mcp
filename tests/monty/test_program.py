@@ -29,6 +29,20 @@ async def test_program():
         assert "usage" not in before
 
 
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("for i in range(5):\n    if i == 2:\n        return {'early': i}\n'late'", {"early": 2}),
+        ("import sandbox\nsandbox.tools()\nreturn [1]\n'late'", [1]),
+        ("try:\n    return 1\nfinally:\n    x = 2\n'late'", 1),
+        ("return\n'late'", None),
+    ],
+)
+async def test_early_return(run_code, code, expected):
+    registry = Registry("test", "1", extensions=[CodeMode()])
+    assert await run_code(registry, code) == expected
+
+
 async def test_large_call_budget(run_code):
     registry = Registry("test", "1", extensions=[CodeMode(max_calls=10_000)])
     budget = await run_code(

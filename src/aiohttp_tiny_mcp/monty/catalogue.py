@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, Union, get_args, get_origin, get
 
 from pydantic import BaseModel
 
+from .lib import DESCRIPTIONS
 from .runtime import bounded_json
 from .stdlib import STANDARD_MODULES
 
@@ -166,15 +167,13 @@ class Catalogue:
             "sandbox": (
                 "guide(), modules(), tools(), resources(), prompts(), "
                 "describe(name), search(query), budget(), await log(level, data), "
-                "await progress(progress, total=None, message=None)"
+                "await progress(progress, total=None, message=None), "
+                "await confirm(message)"
             ),
         }
-        if bindings.has_jobs:
-            modules["tasks"] = (
-                "Use from tasks import Job and await job.wait(). "
-                "Save job.id and restore with Job(id=job_id). "
-                "Use await job.cancel() to request cancellation."
-            )
+        for name, description in DESCRIPTIONS.items():
+            if name != "tasks" or bindings.has_jobs:
+                modules[name] = description
         for module, functions in bindings.mode.functions.items():
             modules[module] = ", ".join(sorted(functions))
             for name, fn in functions.items():

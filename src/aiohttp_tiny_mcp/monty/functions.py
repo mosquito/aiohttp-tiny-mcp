@@ -11,10 +11,11 @@ from typing import Any, get_type_hints
 from pydantic import ConfigDict, ValidationError, validate_call
 
 from .catalogue import argument_type
+from .lib import DESCRIPTIONS
 from .stdlib import STANDARD_MODULES
 
 Modules = Mapping[str, Mapping[str, Callable[..., Any]]]
-RESERVED = frozenset({"sandbox", "tools", "resources", "prompts", "tasks", *STANDARD_MODULES})
+RESERVED = frozenset({"sandbox", "tools", "resources", "prompts", *DESCRIPTIONS, *STANDARD_MODULES})
 
 
 def check_name(name: str) -> None:

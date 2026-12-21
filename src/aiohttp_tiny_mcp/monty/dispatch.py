@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Mapping
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from aiohttp_tiny_mcp import (
     CallToolResult,
@@ -63,6 +63,20 @@ class PendingCall(BaseModel):
         if self.operation is Operation.GET_PROMPT:
             return GetPromptParams.model_validate(self.params)
         raise ValueError("Invalid pending operation.")
+
+
+class PendingConfirm(BaseModel):
+    """A question from `sandbox.confirm` that waits for the answer of the user."""
+
+    model_config = ConfigDict(extra="forbid")
+    confirm: str
+
+
+def pending(state: Any) -> PendingCall | PendingConfirm:
+    """Read the saved state of a host call that waits for input."""
+    if isinstance(state, dict) and state.keys() == {"confirm"}:
+        return PendingConfirm.model_validate(state)
+    return PendingCall.model_validate(state)
 
 
 class ChildExchange(Exchange):

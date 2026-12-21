@@ -198,7 +198,10 @@ class CodeMode(Extension):
             return CallToolResult.failure("The Python worker could not complete the program.")
 
         try:
+            value = bindings.output(value)
             text = bounded_json(value, limits.max_output_bytes, "Output")
+        except RecursionError:
+            return CallToolResult.failure("Output must be a JSON value.")
         except ValueError as exc:
             return CallToolResult.failure(str(exc))
         return CallToolResult(content=[TextContent(text=text)], structured_content=value)

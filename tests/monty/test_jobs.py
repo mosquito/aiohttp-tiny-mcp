@@ -141,6 +141,20 @@ async def test_guide_jobs(run_code):
     }
 
 
+async def test_job_in_output(run_code):
+    registry = Registry("test", "1", extensions=[Tasks(), CodeMode()])
+    started = []
+    reports(registry, started)
+    code = """
+import tools
+job = await tools.build(name="first")
+{"job": job, "nested": [(job, 1)], "text": [repr(job), str(job), f"{job}"], "id": job.id}
+"""
+    result = await run_code(registry, code)
+    text = f"Job(id={result['id']!r})"
+    assert result == {"job": text, "nested": [[text, 1]], "text": [text] * 3, "id": result["id"]}
+
+
 def queue(registry, ids):
     @registry.tool
     async def start(args: Item, ex: Exchange) -> TaskHandle[str]:

@@ -58,6 +58,19 @@ in each program. The **last expression** supplies the JSON result. Use
 string keys for objects. The server discards `print` output. On older
 protocol revisions, read the JSON text from `result.content[0].text`.
 
+To stop early, use `return` at the top level of the program. Its value
+becomes the result, and the server does not run the remaining statements.
+
+```{code-block} python
+import tools
+
+for site in ("north", "south", "west"):
+    row = await tools.read(sensor=site)
+    if row["celsius"] > 30:
+        return {"first_above_limit": site}
+{"first_above_limit": None}
+```
+
 ## Find operations
 
 Run `import sandbox` and use the smallest query that gives you the
@@ -114,6 +127,48 @@ sites = ["north", "south", "west"]
 rows = await asyncio.gather(*[tools.read(sensor=site) for site in sites])
 {"median_celsius": statistics.median([row["celsius"] for row in rows])}
 ```
+
+**Use `uri` for URLs.** MCP gives each resource an address that is a URI, so
+a program must read and build addresses to use resources. Code Mode has the
+`uri` module for this work. The interface of `URL` is close to `yarl.URL`.
+`URL(text)` splits an absolute URL into `scheme`, `user`, `password`, `host`,
+`port`, `path`, `query` and `fragment`, and `URL.build(scheme=..., host=...)`
+makes one from parts. These fields are decoded. `raw_path`,
+`raw_query_string` and the other `raw_` fields are percent-encoded.
+`url.query[name]` gives the first value of a name and
+`url.query.getall(name)` gives all its values. `str(url)` writes the address.
+A `URL` is immutable: `url / name`, `url % params` and the methods
+`with_scheme`, `with_user`, `with_password`, `with_host`, `with_port`,
+`with_path`, `with_query`, `update_query`, `extend_query`,
+`without_query_params`, `with_fragment`, `with_name`, `with_suffix` and
+`joinpath` return a new one. A `URL` in the final result appears as its
+address.
+
+```{code-block} python
+from uri import URL
+
+url = URL("https://user:p%40ss@api.example.com/v1?tag=a&tag=b")
+{
+    "password": url.password,
+    "tags": url.query.getall("tag"),
+    "next": (url / "items") % {"page": 2},
+}
+```
+
+```json
+{
+  "password": "p@ss",
+  "tags": ["a", "b"],
+  "next": "https://user:p%40ss@api.example.com/v1/items?page=2"
+}
+```
+
+`uri` differs from yarl in some places. `port` is `None` unless the URL has a
+port, an empty path stays empty, and a name without a value has the value
+`None`. A space in a query is `%20`. `uri` does not convert international
+host names. A property that yarl calculates on access is a field or a method
+here, and `url.parent` and `len(url.query)` do not exist. Text that is not an
+absolute URL raises `ValueError`.
 
 ## Call tools, resources and prompts
 
@@ -177,6 +232,14 @@ To stop early, return `cursor.next_cursor` after the last page you use.
 When the token is present, pass it unchanged with the same filters to
 a new program. The new program uses the current permissions. A question
 on a page uses the usual [resume mechanism](#run-code-mode-on-multiple-nodes).
+
+A cursor in the final result appears as text, with no call to the tool.
+The text gives the tool name, its arguments, the token and whether the
+cursor is done. `repr(cursor)` gives the same text in the program.
+
+```text
+Cursor(tool='amounts', arguments={'site': 'north'}, cursor='batch-B', done=False)
+```
 
 This example runs two programs. The second uses `fetch_all()` to collect
 all remaining items in one list. Empty pages add no items. Each dictionary
@@ -274,6 +337,9 @@ await job.wait()
 
 The constructor makes no server call. When you wait or cancel, the server
 checks the task owner, namespace and current access to the original tool.
+
+A job in the final result appears as the text `Job(id='...')`, at any
+depth. `repr(job)` gives the same text in the program.
 An expired task or a task without a recorded tool gives `ToolError`.
 
 To cancel work that you no longer need, call `await job.cancel()`.
@@ -316,6 +382,31 @@ runs while those calls work. It stops while the user decides. Only
 pending calls resume. They keep their place in the result and do not
 count again toward `max_calls`. MRTR returns all questions in a round.
 Push sends them one at a time. See [how replies reach the program](#run-code-mode-on-multiple-nodes).
+
+### Ask from the program
+
+A program can ask the user for explicit agreement before a step. Import
+`sandbox` and use `await sandbox.confirm(message)`. It returns `True` if the
+user accepts, and `False` if the user declines or cancels.
+
+```{code-block} python
+import sandbox, tools
+
+rows = await tools.warehouses()
+warm = [row["site"] for row in rows if row["celsius"] > 8]
+if await sandbox.confirm(f"Send an alert to {len(warm)} warehouses?"):
+    for site in warm:
+        await tools.alert(site=site)
+warm
+```
+
+The question reaches the client in the same way as a question from a tool,
+and the program resumes after the reply with its variables. Each question
+counts toward `max_calls`. If the client cannot answer a question,
+`sandbox.confirm` raises `ToolError`.
+
+The model that writes the program decides to ask. A tool that must not run
+without the agreement of the user asks with `ex.ask` in its handler.
 
 ## Enable Code Mode on a server
 
