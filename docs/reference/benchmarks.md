@@ -1,9 +1,7 @@
 # What it costs
 
-This page is the motivation for the library, stated in numbers rather than in
-adjectives. It compares this package with the official Python SDK on one
-`tools/call`, per protocol revision, for the server and for the client
-separately, over HTTP and over a pipe.
+This page compares this package with the official Python SDK. It measures
+single tool calls over HTTP and stdio, and [paged reads over HTTP](#paged-tools-over-http).
 
 The harness lives in `benchmarks/` in the source tree and is not installed
 with the package. Reproduce any row with:
@@ -105,6 +103,24 @@ Model results, calls per second. The server stays constant within each column.
 | aiohttp-tiny-mcp 2025-11-25 | 4742 | 839 | 939 |
 | aiohttp-tiny-mcp 2026-07-28 | 4179 | 1211 | 1289 |
 | official SDK 2025-11-25 | 1454 | 506 | 539 |
+
+## Paged tools over HTTP
+
+One traversal reads 400 integers in four requests. The Python client
+uses [`iter_tool()`](../guide/client.md#read-a-paged-tool). The SDK client
+passes each `nextCursor` to the next `call_tool()`. Both clients used
+MCP `2025-11-25` on both servers.
+
+| Client | aiohttp-tiny-mcp server (traversals/s) | SDK stateless (traversals/s) |
+| --- | ---: | ---: |
+| aiohttp-tiny-mcp `iter_tool()` | 1030 | 233 |
+| Official SDK `call_tool()` loop | 270 | 114 |
+
+Run `uv run python -m benchmarks.pagination --calls 100` to repeat
+this measurement. Each row shows the fastest of three rounds with two
+warmup traversals and 100 measured traversals per round. This separate
+run used the same VM and package versions with kernel `7.3.8-arch1-1`.
+See the [latency percentiles](https://github.com/mosquito/aiohttp-tiny-mcp/blob/master/benchmarks/README.md#paged-tools-over-http).
 
 ## Over stdio
 
