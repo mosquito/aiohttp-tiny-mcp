@@ -147,9 +147,10 @@ class CodeMode(Extension):
         """Combine MCP calls in Python. End with a JSON value.
 
         Read code-mode://guide or run `import sandbox; sandbox.guide()` for examples.
-        Use sandbox.tools(), sandbox.modules(), sandbox.search(query),
-        sandbox.describe(name) and sandbox.budget(). Import tools, resources or
-        prompts and await calls. A timeout does not undo writes.
+        Use sandbox.tools(), sandbox.search(query) and sandbox.budget().
+        Import tools, resources or prompts and await calls. A timeout does not undo writes.
+        Analyze results with statistics, math, collections, csv, json or re.
+        List imports with sandbox.modules(). Check functions with sandbox.describe("statistics").
         """
         runtime = ex.registry.code_mode
         assert runtime is not None

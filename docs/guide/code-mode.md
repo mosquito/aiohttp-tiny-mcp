@@ -70,6 +70,8 @@ information you need.
 | A signature and description | `sandbox.describe("tools.read")` |
 | Names in one group | `sandbox.tools()`, `sandbox.resources()` or `sandbox.prompts()` |
 | Available Python and application modules | `sandbox.modules()` |
+| Functions in a standard module | `sandbox.describe("statistics")` |
+| Modules that provide a function | `sandbox.search("median")` |
 | The configured limits | `sandbox.budget()` |
 
 `describe` also accepts a resource URI or a module name. It returns `None`
@@ -93,6 +95,25 @@ Markdown. The JSON catalogues are `code-mode://tools`, `code-mode://resources`,
 `code-mode://prompts` and `code-mode://modules`. They show entries for the
 current caller. The `sandbox` functions also work when the client sees
 only `code_mode`.
+
+## Analyze results in the sandbox
+
+Use `statistics` for means and medians, `collections.Counter` for counts,
+and `math` for calculations. Use `csv`, `json` or `re` to extract values from
+text. The sandbox supports part of the standard library. Check a module
+with `sandbox.describe(name)` before you use it.
+
+For example, use the warehouse readings to calculate the median temperature.
+
+```{code-block} python
+import asyncio
+import statistics
+import tools
+
+sites = ["north", "south", "west"]
+rows = await asyncio.gather(*[tools.read(sensor=site) for site in sites])
+{"median_celsius": statistics.median([row["celsius"] for row in rows])}
+```
 
 ## Call tools, resources and prompts
 

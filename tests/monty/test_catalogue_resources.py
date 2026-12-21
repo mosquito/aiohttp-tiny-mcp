@@ -200,10 +200,12 @@ async def test_guide_from_tool_and_resource():
             guide = (await client.read_resource("code-mode://guide")).contents[0].text
             assert result.structured_content == guide == Sensors.GUIDE
 
-            discover, combine, _ = re.findall(r"```python\n(.*?)```", guide, re.DOTALL)
+            discover, analyze, combine, _ = re.findall(r"```python\n(.*?)```", guide, re.DOTALL)
             catalogue = await client.call_tool(tool.name, {"code": discover})
             assert catalogue.structured_content["tools"] == ["read"]
             assert catalogue.structured_content["resources"] == []
+            summary = await client.call_tool(tool.name, {"code": analyze})
+            assert summary.structured_content == {"counts": {"ok": 2, "error": 1}, "median_ms": 18}
             answer = await client.call_tool(tool.name, {"code": combine})
             assert answer.structured_content == {"mean": 15}
 
