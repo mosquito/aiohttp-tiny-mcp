@@ -383,6 +383,31 @@ pending calls resume. They keep their place in the result and do not
 count again toward `max_calls`. MRTR returns all questions in a round.
 Push sends them one at a time. See [how replies reach the program](#run-code-mode-on-multiple-nodes).
 
+### Ask from the program
+
+A program can ask the user for explicit agreement before a step. Import
+`sandbox` and use `await sandbox.confirm(message)`. It returns `True` if the
+user accepts, and `False` if the user declines or cancels.
+
+```{code-block} python
+import sandbox, tools
+
+rows = await tools.warehouses()
+warm = [row["site"] for row in rows if row["celsius"] > 8]
+if await sandbox.confirm(f"Send an alert to {len(warm)} warehouses?"):
+    for site in warm:
+        await tools.alert(site=site)
+warm
+```
+
+The question reaches the client in the same way as a question from a tool,
+and the program resumes after the reply with its variables. Each question
+counts toward `max_calls`. If the client cannot answer a question,
+`sandbox.confirm` raises `ToolError`.
+
+The model that writes the program decides to ask. A tool that must not run
+without the agreement of the user asks with `ex.ask` in its handler.
+
 ## Enable Code Mode on a server
 
 Install the `monty` extra on the **server** with Python 3.11 or later.

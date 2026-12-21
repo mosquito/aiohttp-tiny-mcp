@@ -94,6 +94,9 @@ Use `await` at the top level. Group independent reads with `asyncio.gather`
 - Import application modules and await their functions. Use
   `await sandbox.progress(1, 2)` or `await sandbox.log("info", "Ready")`
   after `import sandbox` to send updates.
+- To get the explicit agreement of the user before a step, use
+  `if await sandbox.confirm("Delete 3 items?"):`. It gives `False` if the
+  user declines. It raises `ToolError` if the client cannot ask the user.
 
 ## Jobs
 

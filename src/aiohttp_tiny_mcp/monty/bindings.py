@@ -17,6 +17,7 @@ from aiohttp_tiny_mcp import (
     Page,
     TaskHandle,
     TextContent,
+    elicit,
 )
 from aiohttp_tiny_mcp.protocol.core import LOG_LEVELS, AnswerAction
 from aiohttp_tiny_mcp.protocol.models import CallToolParams, GetPromptParams, ReadResourceParams
@@ -26,7 +27,8 @@ from aiohttp_tiny_mcp.server.task_records import WAIT_STEP
 from aiohttp_tiny_mcp.server.task_tools import TaskCancel, TaskGet, TaskUpdate
 
 from .catalogue import Catalogue, attribute
-from .dispatch import Operations, PendingCall
+from .dispatch import Operations, PendingCall, PendingConfirm
+from .dispatch import pending as read_pending
 from .functions import Function
 from .lib import SOURCES, uri
 from .runtime import bounded_json, error_message, monty
@@ -124,7 +126,10 @@ class Bindings:
 
             await self.run(replies, submit, resuming=True)
             return await self.poll(task_id)
-        previous = PendingCall.model_validate(pending.state)
+        previous = read_pending(pending.state)
+        if isinstance(previous, PendingConfirm):
+            action = parent.actions.get(f"{key}:confirm", AnswerAction.ACCEPT)
+            return action is AnswerAction.ACCEPT
         for name in pending.requests:
             wire = f"{key}:{name}"
             if wire in parent.answers:
@@ -265,6 +270,27 @@ class Bindings:
             lambda: self.ops.parent.progress(progress, total, message),
         )
 
+    async def confirm(self, *args: Any) -> bool:
+        """Ask the user to agree. Return False if the user declines or cancels."""
+        message = args[0] if len(args) == 1 else None
+        if not isinstance(message, str) or not message:
+            raise RuntimeError("Use sandbox.confirm(message) with a message that is not empty.")
+
+        async def ask() -> bool:
+            parent = self.ops.parent
+            asked = NeedInput(
+                {"confirm": elicit(message)}, PendingConfirm(confirm=message).model_dump()
+            )
+            if (
+                parent.call.target != "code_mode"
+                or not (parent.adapter.carries_state or self.ops.pushable(parent, asked))
+                or parent.missing_capabilities(asked.requests.values())
+            ):
+                raise RuntimeError("This connection cannot ask the user.")
+            raise asked
+
+        return await self.run(message, ask)
+
     async def log(self, level: str, data: Any) -> None:
         if level not in LOG_LEVELS:
             raise RuntimeError("Invalid log level.")
@@ -373,6 +399,7 @@ class Bindings:
             "sandbox": monty.ExternalModule(
                 {
                     "progress": self.progress,
+                    "confirm": self.confirm,
                     "log": self.log,
                     **Catalogue(self).api(),
                 }

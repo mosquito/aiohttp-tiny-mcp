@@ -167,7 +167,8 @@ class Catalogue:
             "sandbox": (
                 "guide(), modules(), tools(), resources(), prompts(), "
                 "describe(name), search(query), budget(), await log(level, data), "
-                "await progress(progress, total=None, message=None)"
+                "await progress(progress, total=None, message=None), "
+                "await confirm(message)"
             ),
         }
         for name, description in DESCRIPTIONS.items():
