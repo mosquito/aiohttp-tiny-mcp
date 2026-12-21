@@ -330,7 +330,11 @@ async function refresh(context = active, force = false) {
       status("Sync paused · retrying", "offline");
       report(error, context);
     }
-  }).finally(() => { context.refreshing = null; });
+  }).finally(() => {
+    context.refreshing = null;
+    // A forced refresh can come after the loop checks refreshAgain. Run it now, or it is lost.
+    if (context.refreshAgain && current(context)) refresh(context, true);
+  });
   return context.refreshing;
 }
 
