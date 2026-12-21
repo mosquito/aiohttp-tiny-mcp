@@ -14,6 +14,7 @@ from aiohttp_tiny_mcp import (
     Exchange,
     NeedInput,
     NeedsInput,
+    Page,
     TaskHandle,
     TextContent,
 )
@@ -55,6 +56,31 @@ class Job:
 def unpack(pair):
     task_id, value = pair
     return value if task_id is None else Job(id=task_id)
+"""
+
+CURSOR_SOURCE = """
+class {cursor}:
+    def __init__(self, name, arguments):
+        self.name = name
+        self.arguments = arguments
+        self.next_cursor = arguments.get("cursor")
+        self.done = False
+
+    async def next(self):
+        if self.done:
+            return None
+        import _tools
+        items, token = await _tools.call(self.name, **self.arguments)
+        self.next_cursor = token
+        self.done = token is None
+        self.arguments["cursor"] = token
+        return items
+
+    async def fetch_all(self):
+        pages = []
+        while (page := await self.next()) is not None:
+            pages.append(page)
+        return pages
 """
 
 
@@ -186,8 +212,19 @@ class Bindings:
             return tool_value(result)
 
         value = await self.run(arguments, invoke, resuming=previous is not None)
-        if self.has_jobs and isinstance(params, CallToolParams):
-            return task_id, value
+        if isinstance(params, CallToolParams):
+            if self.tools[params.name].paged:
+                try:
+                    page = Page.model_validate(value)
+                except ValueError:
+                    raise RuntimeError("The tool returned an invalid page.") from None
+                if page.next_cursor is not None and page.next_cursor == params.arguments.get(
+                    "cursor"
+                ):
+                    raise RuntimeError("The tool repeated the cursor.")
+                return page.items, page.next_cursor
+            if self.has_jobs:
+                return task_id, value
         return value
 
     async def wait(self, task_id: str) -> Any:
@@ -304,13 +341,23 @@ class Bindings:
             if self.has_jobs
             else "    return value\n"
         )
-        return "".join(
-            f"async def {key}(*args, **kwargs):\n"
-            "    import _tools\n"
-            f"    value = await _tools.{key}(*args, **kwargs)\n"
-            f"{unpack}"
-            for key in self.tool_functions
-        )
+        paged = tuple((name,) for name, tool in self.tools.items() if tool.paged)
+        cursor = "Cursor"
+        while cursor in self.tool_functions:
+            cursor += "_"
+        source = [CURSOR_SOURCE.format(cursor=cursor)] if paged else []
+        for key in self.tool_functions:
+            source.append(f"async def {key}(*args, **kwargs):\n")
+            if key == "call" and paged:
+                source.append(
+                    f"    if args in {paged!r}:\n        return {cursor}(args[0], kwargs)\n"
+                )
+            elif key in self.tools and self.tools[key].paged:
+                source.append(f"    if not args:\n        return {cursor}({key!r}, kwargs)\n")
+            source.append(
+                f"    import _tools\n    value = await _tools.{key}(*args, **kwargs)\n{unpack}"
+            )
+        return "".join(source)
 
     def modules(self) -> dict[str, monty.ExternalModule]:
         return {

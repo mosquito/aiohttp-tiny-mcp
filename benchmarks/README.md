@@ -12,6 +12,20 @@ uv run python -m benchmarks.run --operations call text list
 uv run python -m benchmarks.schema_cost                  # one request, no socket
 ```
 
+## Paged tools
+
+Run `uv run python -m benchmarks.pagination --calls 100`. Each call in
+the table is one complete traversal of four pages with 100 integers
+each. The rate is traversals per second. Latencies are milliseconds
+per traversal.
+
+The benchmark compares `client.iter_tool()` with an SDK loop that passes
+`nextCursor` to the next `call_tool()`. Both clients use the revision
+that the SDK negotiates with each HTTP server. The table shows that
+revision. Each client checks all 400 values in order before timing
+and on each timed run. The benchmark reports the fastest of three
+rounds after two warmup traversals per row in each round.
+
 ## Code Mode
 
 Run `uv run --extra monty python -m benchmarks.code_mode --calls 100`

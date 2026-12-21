@@ -42,7 +42,7 @@ class Limits(BaseModel):
             "max_memory": self.memory_limit,
             "max_recursion_depth": 128,
             # Allow for host calls, future resolutions and name lookups.
-            "max_suspensions": self.max_suspensions or max(1024, 3 * self.max_calls),
+            "max_suspensions": self.max_suspensions or max(1024, 4 * self.max_calls),
         }
 
     def budget(self) -> dict[str, int | float]:
@@ -91,14 +91,14 @@ class CodeMode(Extension):
         pool: monty.AsyncMonty | None = None,
         pool_owner: bool = False,
         max_processes: int | None = None,
-        max_calls: int = 32,
+        max_calls: int = 1024,
         max_suspensions: int | None = None,
         concurrency: int = 8,
-        timeout: float = 30.0,
-        memory_limit: int = 32 * 1024 * 1024,
+        timeout: float = 60.0,
+        memory_limit: int = 64 * 1024 * 1024,
         max_code_bytes: int = 64 * 1024,
         max_argument_bytes: int = 256 * 1024,
-        max_result_bytes: int = 256 * 1024,
+        max_result_bytes: int = 1024 * 1024,
         max_output_bytes: int = 256 * 1024,
     ) -> None:
         super().__init__("aiohttp-tiny-mcp/code-mode")

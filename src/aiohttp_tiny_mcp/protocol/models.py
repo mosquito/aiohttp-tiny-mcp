@@ -349,6 +349,16 @@ class ListToolsResult(CacheableResult):
     next_cursor: str | None = None
 
 
+ItemT = TypeVar("ItemT")
+
+
+class Page(Model, Generic[ItemT]):
+    """Return one page of tool results. Set next_cursor to None on the last page."""
+
+    items: list[ItemT]
+    next_cursor: str | None = None
+
+
 class CallToolResult(ResultModel):
     content: list[ContentBlock]
     structured_content: Any = None

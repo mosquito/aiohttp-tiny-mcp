@@ -146,6 +146,88 @@ caller gets an explicit size error.
 To send updates during a call, import `sandbox` and use `await sandbox.progress(1, 2, "Ready")`
 or `await sandbox.log("info", "Ready")`.
 
+## Read one page at a time
+
+**Prefer paged tools for large results.** Process one page at a time
+to save memory. For example, you can add up 100,000 order amounts in
+20 pages of 5,000. The program can release each page after it adds
+the amounts to the running total. With `fetch_all()`, it must keep
+all 100,000 amounts in memory at once.
+
+Look for `Cursor[int]` in the catalogue if each order amount is an integer.
+The [server declares a paged tool](client.md#read-a-paged-tool) with
+`Page[int]`. Each direct MCP call returns one page.
+
+In the sandbox, `await tools.amounts(site="north")` creates a cursor.
+The first `await cursor.next()` calls the tool. Each page costs one call.
+Add the amounts and discard the page. Only the total has to fit in the
+final result. Stop at `None` because an empty page can have a continuation.
+
+```{code-block} python
+import tools
+
+cursor = await tools.amounts(site="north")
+total = 0
+while (page := await cursor.next()) is not None:
+    total += sum(page)
+total
+```
+
+To stop early, return `cursor.next_cursor` after the last page you use.
+When the token is present, pass it unchanged with the same filters to
+a new program. The new program uses the current permissions. A question
+on a page uses the usual [resume mechanism](#run-code-mode-on-multiple-nodes).
+
+This example runs two programs. The second uses `fetch_all()` to read
+the remaining pages as a list of lists. It keeps empty pages. Use it
+only for small results. All the remaining pages must fit in interpreter
+memory. Returning them also consumes the [output budget](#limits).
+
+<!-- name: async test_code_mode_pages; fixtures: monty -->
+```python
+from pydantic import BaseModel
+
+from aiohttp_tiny_mcp import Page, Registry
+from aiohttp_tiny_mcp.monty import CodeMode
+from aiohttp_tiny_mcp.testing import connect
+
+
+class Search(BaseModel):
+    site: str
+    cursor: str | None = None
+
+
+registry = Registry("orders", "1", extensions=[CodeMode()])
+
+
+@registry.tool
+async def amounts(args: Search) -> Page[int]:
+    if args.cursor is None:
+        return Page(items=[10, 20], next_cursor="batch-B")
+    if args.cursor == "batch-B":
+        return Page(items=[], next_cursor="batch-C")
+    return Page(items=[30])
+
+
+async with connect(registry) as client:
+    first = """
+import tools
+cursor = await tools.amounts(site="north")
+[sum(await cursor.next()), cursor.next_cursor]
+"""
+    result = await client.call_tool("code_mode", {"code": first})
+    subtotal, token = result.structured_content
+    assert subtotal == 30 and token == "batch-B"
+
+    rest = f"""
+import tools
+cursor = await tools.call("amounts", site="north", cursor={token!r})
+await cursor.fetch_all()
+"""
+    result = await client.call_tool("code_mode", {"code": rest})
+    assert result.structured_content == [[], [30]]
+```
+
 ## Wait for MCP tasks
 
 When `sandbox.modules()` includes `tasks`, check the tool's `returns` field.
@@ -592,18 +674,23 @@ Call `sandbox.budget()` to inspect configured limits. Set these options on `Code
 | Option | Default | Scope |
 | --- | ---: | --- |
 | `max_processes` | 32 | Workers per registry and event loop in each server process |
-| `max_calls` | 32 | MCP operations, application functions and all `sandbox` calls per program |
+| `max_calls` | 1024 | MCP operations, application functions and all `sandbox` calls per program |
 | `max_suspensions` | Automatic | Host calls, future resolutions and other Monty events per program |
 | `concurrency` | 8 | Concurrent calls in a program |
-| `timeout` | 30 s | Time in the worker queue, the program and host calls. The timer stops for user input. |
-| `memory_limit` | 32 MiB | Interpreter allocations |
+| `timeout` | 60 s | Time in the worker queue, the program and host calls. The timer stops for user input. |
+| `memory_limit` | 64 MiB | Interpreter allocations |
 | `max_code_bytes` | 64 KiB | UTF-8 source |
 | `max_argument_bytes` | 256 KiB | JSON arguments per call |
-| `max_result_bytes` | 256 KiB | JSON result per call |
+| `max_result_bytes` | 1 MiB | JSON result per call |
 | `max_output_bytes` | 256 KiB | Final JSON value |
 
-By default, `max_suspensions` is `max(1024, 3 * max_calls)`. For example,
-`CodeMode(max_calls=10_000)` allows 30,000 suspensions. Set a positive
+The higher call limit also applies to tools that write data. Set a lower
+`max_calls` if necessary. A node cannot resume a saved program if its
+limits differ from the saved limits. Before you change the limits, let
+pending requests finish or expire.
+
+By default, `max_suspensions` is `max(1024, 4 * max_calls)`. For example,
+`CodeMode(max_calls=10_000)` allows 40,000 suspensions. Set a positive
 `max_suspensions` to override this value. A low limit can stop a program
 before it reaches `max_calls`. Use `sandbox.budget()` to see the effective limits.
 

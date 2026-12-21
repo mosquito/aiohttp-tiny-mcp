@@ -41,8 +41,12 @@ def test_conflicts():
 def test_suspension_limits():
     limits = CodeMode().limits
     assert limits.max_processes == 32
-    assert limits.timeout == limits.interpreter()["max_feed_duration_secs"] == 30
-    assert limits.budget()["max_suspensions"] == 1024
+    assert limits.timeout == limits.interpreter()["max_feed_duration_secs"] == 60
+    assert limits.memory_limit == limits.interpreter()["max_memory"] == 64 * 1024 * 1024
+    assert limits.max_calls == 1024
+    assert limits.concurrency == 8
+    assert limits.budget()["max_suspensions"] == 4096
+    assert CodeMode(max_calls=1).limits.budget()["max_suspensions"] == 1024
 
     custom = CodeMode(max_calls=10_000, max_suspensions=4096).limits
     assert custom.interpreter()["max_suspensions"] == custom.budget()["max_suspensions"] == 4096
@@ -59,7 +63,8 @@ def test_independent_filters_and_limits():
     assert mode.prompt_names is None
     assert mode.limits.max_calls == 5
     assert mode.limits.max_code_bytes == 65536
-    assert mode.limits.max_argument_bytes == mode.limits.max_result_bytes == 262144
+    assert mode.limits.max_argument_bytes == 262144
+    assert mode.limits.max_result_bytes == 1048576
     assert mode.limits.max_output_bytes == 262144
     with pytest.raises(ValueError):
         CodeMode(max_calls=0)

@@ -20,6 +20,7 @@ from aiohttp_tiny_mcp.protocol.models import (
     Hint,
     Icon,
     Model,
+    Page,
     PromptArgumentDef,
     PromptDef,
     ResourceDef,
@@ -54,6 +55,11 @@ TASK_CHOICE_HINT = (
 )
 
 NO_CHOICE: Any = object()
+
+PAGE_HINT = (
+    "Returns one page of items. If nextCursor is a string, pass it as cursor "
+    "with the same arguments to get the next page, even if items is empty."
+)
 
 
 def is_handle(kind: Any) -> bool:
@@ -155,6 +161,7 @@ class ToolSpec(Model):
     bound: Bound
     input_schema: dict[str, Any]
     output_schema: dict[str, Any] | None = None
+    paged: bool = False
     #: True for a tool that returns a task. `output_schema` is then the schema
     #: of the handle, and `task_output_schema` is the schema of the final result.
     task: bool = False
@@ -197,6 +204,16 @@ class ToolSpec(Model):
         bound = Bound.of(fn)
         name = checked_tool_name(name or getattr(fn, "__name__", repr(fn)))
         schema = json_schema(bound.args_model)
+        paged = isinstance(bound.returns, type) and issubclass(bound.returns, Page)
+        if paged:
+            cursor = bound.args_model.model_fields.get("cursor")
+            if (
+                cursor is None
+                or cursor.annotation != (str | None)
+                or cursor.default is not None
+                or "cursor" not in schema["properties"]
+            ):
+                raise TypeError(f"{name}: a paged tool requires cursor: str | None = None")
         return cls(
             name=name,
             title=title,
@@ -205,6 +222,7 @@ class ToolSpec(Model):
             bound=bound,
             input_schema=schema,
             output_schema=cls.declared_output(bound),
+            paged=paged,
             task=bound.returns_task,
             task_optional=bound.can_return_task,
             task_output_schema=cls.declared_task_output(bound),
@@ -259,10 +277,13 @@ class ToolSpec(Model):
         return self._with_task_tools
 
     def definition(self, schema: dict[str, Any], output_schema: dict[str, Any] | None) -> ToolDef:
+        description = self.description
+        if self.paged:
+            description = f"{description}\n\n{PAGE_HINT}".strip()
         return ToolDef(
             name=self.name,
             title=self.title,
-            description=self.description,
+            description=description,
             input_schema=schema,
             output_schema=output_schema,
             annotations=dict(self.annotations) or None,
