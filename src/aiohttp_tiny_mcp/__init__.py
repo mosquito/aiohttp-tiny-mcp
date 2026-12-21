@@ -60,6 +60,8 @@ from .protocol.models import (
     TaskStatus,
     TextContent,
     TextResourceContents,
+    ToolResultContent,
+    ToolUseContent,
 )
 from .protocol.schema import Text
 from .protocol.selection import AdapterSet
@@ -146,6 +148,8 @@ __all__ = [
     "Text",
     "TextContent",
     "TextResourceContents",
+    "ToolResultContent",
+    "ToolUseContent",
     "TransportError",
     "Unauthorized",
     "Value",

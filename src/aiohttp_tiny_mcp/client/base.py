@@ -8,7 +8,12 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from typing import Any, Literal
 
 from aiohttp_tiny_mcp.protocol.adapter import Adapter
-from aiohttp_tiny_mcp.protocol.core import ClientProfile, InputRequest, Operation
+from aiohttp_tiny_mcp.protocol.core import (
+    ClientProfile,
+    InputRequest,
+    Operation,
+    uses_sampling_tools,
+)
 from aiohttp_tiny_mcp.protocol.models import (
     CallToolParams,
     CallToolResult,
@@ -92,6 +97,7 @@ class BaseClient(ABC):
         client_info: Implementation | None = None,
         on_ask: Elicitor | None = None,
         on_completion: CompletionProvider | None = None,
+        completion_tools: bool = False,
         on_notification: Callable[[Mapping[str, Any]], Any] | None = None,
         log_level: str | None = None,
         extensions: Mapping[str, Mapping[str, Any]] | None = None,
@@ -115,6 +121,7 @@ class BaseClient(ABC):
         #: Answers `sampling/createMessage` with a completion. `None` declares no
         #: `sampling` capability, so the server does not ask for one.
         self.on_completion = on_completion
+        self.completion_tools = completion_tools
         self.on_notification = on_notification
         #: The extensions that this client declares, each with its settings.
         #: A revision without native extensions does not send them.
@@ -132,7 +139,9 @@ class BaseClient(ABC):
         if self.on_ask is not None or self.adapter.can_ask:
             found["elicitation"] = {}
         if self.on_completion is not None:
-            found["sampling"] = {}
+            found["sampling"] = (
+                {"tools": {}} if self.adapter.sampling_tools and self.completion_tools else {}
+            )
         if self.extensions and self.adapter.supports_extensions:
             found["extensions"] = {name: dict(item) for name, item in self.extensions.items()}
         return found
@@ -148,7 +157,12 @@ class BaseClient(ABC):
     def can_answer(self, requests: Mapping[str, InputRequest]) -> bool:
         """Whether this client can answer every request of one round."""
         return all(
-            self.answerer(request.get("method")) is not None for request in requests.values()
+            self.answerer(request.get("method")) is not None
+            and (
+                not uses_sampling_tools(request)
+                or (self.adapter.sampling_tools and self.completion_tools)
+            )
+            for request in requests.values()
         )
 
     async def answer_request(self, request: InputRequest) -> Mapping[str, Any]:

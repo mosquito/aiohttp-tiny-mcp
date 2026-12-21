@@ -176,6 +176,7 @@ class Adapter2026_07_28(Adapter):  # noqa: N801 -- revision date, greppable agai
     version: ClassVar[str] = "2026-07-28"
     can_ask: ClassVar[bool] = True
     supports_extensions: ClassVar[bool] = True
+    sampling_tools: ClassVar[bool] = True
 
     FAILURE_MAP: ClassVar[Mapping[FailureKind, tuple[int, int]]] = MappingProxyType(
         {

@@ -493,5 +493,24 @@ The dialog shows the completion request and replies as `console-operator`.
 See [The console](console.md#questions) and the `summarize` tool in
 `examples/demo.py` for a runnable example.
 
-`sampling.tools`, where a model may call tools during the completion, is not
-implemented here.
+### Sampling with tools
+
+On `2025-11-25` and `2026-07-28`, set `completion_tools=True` with
+`on_completion` on the HTTP or stdio client to declare `sampling.tools`.
+The callback receives `tools` and `toolChoice` in the request parameters.
+Without that capability the server refuses a request that uses these fields.
+
+```{code-block} python
+reply = await ex.completion(
+    messages=[{"role": "user", "content": {"type": "text", "text": "Read the meter."}}],
+    max_tokens=100,
+    tools=[{"name": "read_meter", "inputSchema": {"type": "object"}}],
+    tool_choice={"mode": "auto"},
+)
+```
+
+`reply.content` can be a single block or a list. A `ToolUseContent` block
+gives the call `id`, tool `name` and `input`. The library does not run the tool.
+Check the name, arguments and permissions before you run it. To continue,
+send the assistant message and a user message with a `ToolResultContent`
+block for each call. Set `tool_use_id` to the call id and use a new completion key.

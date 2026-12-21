@@ -141,11 +141,33 @@ class CacheableResult(ResultModel):
     cache_scope: Literal["private", "public"] | None = None
 
 
+class ToolUseContent(Model):
+    """A tool call that the model requests during a completion."""
+
+    type: Literal["tool_use"] = "tool_use"
+    id: str
+    name: str
+    input: dict[str, Any]
+
+
+class ToolResultContent(Model):
+    """The result of one model tool call."""
+
+    type: Literal["tool_result"] = "tool_result"
+    tool_use_id: str
+    content: list[ContentBlock]
+    structured_content: dict[str, Any] | None = None
+    is_error: bool = False
+
+
+CompletionBlock = TextContent | ImageContent | AudioContent | ToolUseContent | ToolResultContent
+
+
 class CompletionMessage(Model):
     """One turn of the conversation a server sends to be completed."""
 
     role: Literal["user", "assistant"]
-    content: TextContent | ImageContent | AudioContent
+    content: CompletionBlock | list[CompletionBlock]
 
 
 class CompletionRequest(Model):
@@ -159,6 +181,8 @@ class CompletionRequest(Model):
     temperature: float | None = None
     stop_sequences: Sequence[str] | None = None
     metadata: Mapping[str, Any] | None = None
+    tools: Sequence[ToolDef | Mapping[str, Any]] | None = None
+    tool_choice: Mapping[str, Literal["auto", "required", "none"]] | None = None
 
     def as_input(self) -> dict[str, Any]:
         """Build the server request envelope."""
@@ -173,7 +197,7 @@ class CompletionResult(Model):
     """
 
     role: Literal["user", "assistant"]
-    content: TextContent | ImageContent | AudioContent
+    content: CompletionBlock | list[CompletionBlock]
     model: str
     stop_reason: str | None = None
 
@@ -191,7 +215,9 @@ class CompletionResult(Model):
 
     @property
     def text(self) -> str:
-        """The text of a text completion, or an empty string for another kind."""
+        """Join the text blocks of the reply in their original order."""
+        if isinstance(self.content, list):
+            return "".join(block.text for block in self.content if isinstance(block, TextContent))
         return self.content.text if isinstance(self.content, TextContent) else ""
 
 
@@ -519,6 +545,7 @@ class Meta(Model):
 # Resolve Meta before applications subclass these result bases in other modules.
 ResultModel.model_rebuild()
 CacheableResult.model_rebuild()
+CompletionRequest.model_rebuild()
 
 
 class Params(Model):

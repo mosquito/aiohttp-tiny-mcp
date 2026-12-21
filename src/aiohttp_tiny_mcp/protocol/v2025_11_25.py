@@ -100,6 +100,7 @@ class Adapter2025_11_25(Adapter):  # noqa: N801 -- revision date, greppable agai
     can_push_ask: ClassVar[bool] = True
     #: Sampling requests can be pushed on all handshake revisions.
     can_push_request: ClassVar[bool] = True
+    sampling_tools: ClassVar[bool] = True
     #: The revisions that `initialize` can name. `AdapterSet` narrows them to its own.
     served_versions: frozenset[str] = LEGACY_VERSIONS
 

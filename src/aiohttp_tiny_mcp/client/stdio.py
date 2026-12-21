@@ -34,6 +34,7 @@ class StdioClient(BaseClient):
         client_info: Implementation | None = None,
         on_ask: Elicitor | None = None,
         on_completion: CompletionProvider | None = None,
+        completion_tools: bool = False,
         on_notification: Callable[[Mapping[str, Any]], Any] | None = None,
         log_level: str | None = None,
         extensions: Mapping[str, Mapping[str, Any]] | None = None,
@@ -43,6 +44,7 @@ class StdioClient(BaseClient):
             client_info=client_info,
             on_ask=on_ask,
             on_completion=on_completion,
+            completion_tools=completion_tools,
             on_notification=on_notification,
             log_level=log_level,
             extensions=extensions,
@@ -82,6 +84,7 @@ class StdioClient(BaseClient):
         client_info: Implementation | None = None,
         on_ask: Elicitor | None = None,
         on_completion: CompletionProvider | None = None,
+        completion_tools: bool = False,
         extensions: Mapping[str, Mapping[str, Any]] | None = None,
         limit: int = DEFAULT_STREAM_LIMIT,
     ) -> AsyncGenerator[StdioClient, None]:
@@ -102,6 +105,7 @@ class StdioClient(BaseClient):
                 client_info=client_info,
                 on_ask=on_ask,
                 on_completion=on_completion,
+                completion_tools=completion_tools,
                 extensions=extensions,
             )
         finally:

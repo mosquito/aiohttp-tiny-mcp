@@ -360,6 +360,7 @@ class Adapter(ABC):
     #: Push any server request on the active stream, not only a question. Elicitation
     #: arrived in 2025-06-18; sampling predates it, so the two flags differ.
     can_push_request: ClassVar[bool] = False
+    sampling_tools: ClassVar[bool] = False
     #: Whether a progress notification may carry a human-readable `message`.
     #: It arrived in 2025-03-26.
     progress_message: ClassVar[bool] = True

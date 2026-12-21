@@ -28,12 +28,14 @@ from aiohttp_tiny_mcp.protocol.core import (
     Rejected,
     answer_of,
     logs_at,
+    uses_sampling_tools,
 )
 from aiohttp_tiny_mcp.protocol.models import (
     CompletionMessage,
     CompletionRequest,
     CompletionResult,
     TaskHandle,
+    ToolDef,
     serialized,
 )
 from aiohttp_tiny_mcp.storage.hub import ASK, Hub, topic
@@ -191,6 +193,8 @@ class Exchange:
         temperature: float | None = None,
         stop_sequences: Sequence[str] | None = None,
         metadata: Mapping[str, Any] | None = None,
+        tools: Sequence[ToolDef | Mapping[str, Any]] | None = None,
+        tool_choice: Mapping[str, Literal["auto", "required", "none"]] | None = None,
     ) -> CompletionResult:
         """Ask the client's model to complete the conversation, and return what it answered.
 
@@ -211,6 +215,8 @@ class Exchange:
             temperature=temperature,
             stop_sequences=stop_sequences,
             metadata=metadata,
+            tools=tools,
+            tool_choice=tool_choice,
         )
         return self._read_completion(await self.request_input(key, request.as_input()))
 
@@ -236,6 +242,20 @@ class Exchange:
         request, `NeedInput` hands it to the dispatcher, which resolves it by restart.
         """
         self.refuse_input_after_task()
+        if uses_sampling_tools(request):
+            sampling = self.call.client.capabilities.get("sampling")
+            if not (
+                self.adapter.sampling_tools
+                and isinstance(sampling, Mapping)
+                and isinstance(sampling.get("tools"), Mapping)
+            ):
+                raise Rejected(
+                    Failure(
+                        FailureKind.MISSING_REQUIRED_CAPABILITY,
+                        "The client must declare sampling.tools.",
+                        data={"requiredCapabilities": {"sampling": {"tools": {}}}},
+                    )
+                )
         if self.answered(key):
             return self.call.answers.get(key) or {}
         needed = NEEDED_CAPABILITY.get(str(request.get("method")))

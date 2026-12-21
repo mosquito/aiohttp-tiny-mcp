@@ -83,6 +83,7 @@ async def connect(
     on_ask: Elicitor | None = None,
     completion: str | Mapping[str, Any] | None = None,
     on_completion: CompletionProvider | None = None,
+    completion_tools: bool = False,
     client_info: Implementation | None = None,
     initialize: bool = True,
     limit: int = DEFAULT_STREAM_LIMIT,
@@ -115,6 +116,7 @@ async def connect(
         client_info=client_info,
         on_ask=on_ask or answering(answers),
         on_completion=on_completion or completing(completion),
+        completion_tools=completion_tools,
     )
     try:
         if initialize:
@@ -161,6 +163,7 @@ async def over_http(
     on_ask: Elicitor | None = None,
     completion: str | Mapping[str, Any] | None = None,
     on_completion: CompletionProvider | None = None,
+    completion_tools: bool = False,
     headers: Mapping[str, str] | None = None,
     initialize: bool = True,
 ) -> AsyncGenerator[Client, None]:
@@ -181,6 +184,7 @@ async def over_http(
                 headers=headers,
                 on_ask=on_ask or answering(answers),
                 on_completion=on_completion or completing(completion),
+                completion_tools=completion_tools,
             ) as client:
                 if initialize:
                     await client.initialize()

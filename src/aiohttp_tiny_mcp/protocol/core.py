@@ -84,6 +84,15 @@ class FailureKind(StringEnum):
 InputRequest = Mapping[str, Any]
 
 
+def uses_sampling_tools(request: InputRequest) -> bool:
+    params = request.get("params")
+    return (
+        request.get("method") == "sampling/createMessage"
+        and isinstance(params, Mapping)
+        and ("tools" in params or "toolChoice" in params)
+    )
+
+
 @dataclass(slots=True)
 class Value:
     result: BaseModel
