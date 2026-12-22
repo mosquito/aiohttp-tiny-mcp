@@ -77,7 +77,8 @@ rows = await asyncio.gather(tools.read(sensor="north"), tools.read(sensor="south
 
 Prefer paged tools for large results. For `Cursor[T]`, use
 `cursor = await tools.orders(...)`. This does not call the tool.
-Use `for page in cursor:` and keep only a summary of each page.
+Use `for page in cursor:` for pages or `for item in cursor.items():` for individual items.
+Both loops read pages as needed. A break keeps unread items on the same cursor.
 Inside `asyncio.gather` or while other calls run, use
 `await cursor.next()` instead. Stop at `None`. An empty list is a page.
 
@@ -85,7 +86,7 @@ Inside `asyncio.gather` or while other calls run, use
 Use `await cursor.fetch_all()` only if all remaining items fit in memory.
 
 To continue in a later program, return `cursor.next_cursor`. If it is not
-`None`, pass it as `cursor` with the same filters.
+`None`, pass it as `cursor` with the same filters. The token skips unread items in the current page.
 
 ## Ask the user
 

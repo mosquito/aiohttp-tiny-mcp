@@ -161,6 +161,7 @@ class Catalogue:
                 entry["returns"] = result or "Cursor[Any]"
                 entry["cursor"] = (
                     "await cursor.next() -> list[T] | None, for page in cursor, "
+                    "for item in cursor.items(), "
                     "await cursor.take(n) -> list[T], "
                     "await cursor.fetch_all() -> list[T], cursor.next_cursor"
                 )

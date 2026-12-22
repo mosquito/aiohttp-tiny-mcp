@@ -259,7 +259,13 @@ for page in await tools.amounts(site="north"):
 total
 ```
 
-The program stops while the loop reads a page, so a question from the tool
+Use `for item in cursor.items():` to read individual items. This loop skips
+empty pages and reads a new page only when needed. A `break` keeps unread
+items on the same cursor. A subsequent item loop, page loop, `next()`,
+`take()` or `fetch_all()` reads those items first. The continuation token
+points past the entire page, including any unread items.
+
+The program stops while either loop reads a page, so a question from the tool
 comes between pages and uses the same resume mechanism. Use the `for` loop
 outside `asyncio.gather` and other concurrent calls: a question on a page
 gives `ToolError` if other calls still run.
@@ -287,7 +293,7 @@ Returning the list also consumes the [output budget](#limits).
 
 To read only the first items, use `await cursor.take(n)`. It reads pages until
 it has `n` items and returns at most `n`. The other items of the last page stay
-in the cursor, and the next `next()`, `take()` or `fetch_all()` in the same
+in the cursor, and the next loop, `next()`, `take()` or `fetch_all()` in the same
 program returns them first. `cursor.next_cursor` points after the last page
 that the cursor read, so a later program does not get these items.
 

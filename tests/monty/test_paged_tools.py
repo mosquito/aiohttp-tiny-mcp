@@ -164,7 +164,7 @@ async def test_cursor_catalogue_and_continuation():
         assert "fetch_all() -> list[T]" in entry["cursor"]
         assert "tools.call('find-rows'" in entry["signature"]
         guide = await client.read_resource("code-mode://guide")
-        for member in ("next()", "fetch_all()", "next_cursor"):
+        for member in ("items()", "next()", "fetch_all()", "next_cursor"):
             assert member in entry["cursor"] and member in guide.contents[0].text
         code = """
 import tools
@@ -352,3 +352,32 @@ await done.next()
 async def test_other_class_in_output(run_code):
     code = "class Cursor:\n    pass\nCursor()"
     assert await run_code(server([]), code, error=True) == "Output must be a JSON value."
+
+
+async def test_items_skip_empty_pages_and_resume_after_break(run_code):
+    registry = Registry("demo", "1", extensions=[CodeMode(max_calls=3)])
+    tokens = []
+
+    @registry.tool
+    async def batches(args: Query) -> Page[list[int]]:
+        tokens.append(args.cursor)
+        if args.cursor is None:
+            return Page(items=[[1], [], [2], [3]], next_cursor="empty")
+        if args.cursor == "empty":
+            return Page(items=[], next_cursor="last")
+        return Page(items=[[4], [5], [6]])
+
+    code = """
+import tools
+cursor = await tools.batches(group="a")
+for first in cursor.items():
+    break
+small = await cursor.take(1)
+for page in cursor:
+    break
+for last in cursor.items():
+    break
+[first, small, page, last, await cursor.fetch_all(), [x for x in cursor.items()]]
+"""
+    assert await run_code(registry, code) == [[1], [[]], [[2], [3]], [4], [[5], [6]], []]
+    assert tokens == [None, "empty", "last"]
