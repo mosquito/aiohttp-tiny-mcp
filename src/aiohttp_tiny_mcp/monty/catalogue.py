@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import keyword
-from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable
 from enum import Enum
 from functools import cached_property, lru_cache
 from inspect import formatannotation
-from types import MappingProxyType, NoneType, SimpleNamespace, UnionType
+from types import NoneType, SimpleNamespace, UnionType
 from typing import TYPE_CHECKING, Any, Literal, Union, get_args, get_origin, get_type_hints
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
+from pydantic.errors import PydanticInvalidForJsonSchema, PydanticSchemaGenerationError
+
+from aiohttp_tiny_mcp.protocol.schema import return_type
 
 from .lib import DESCRIPTIONS
 from .runtime import bounded_json
@@ -19,19 +21,6 @@ from .stdlib import STANDARD_MODULES
 
 if TYPE_CHECKING:
     from .bindings import Bindings
-
-
-JSON_TYPES: Mapping[str, str] = MappingProxyType(
-    {
-        "string": "str",
-        "integer": "int",
-        "number": "float",
-        "boolean": "bool",
-        "null": "None",
-        "array": "list",
-        "object": "dict",
-    }
-)
 
 
 def attribute(name: str) -> bool:
@@ -56,84 +45,45 @@ def argument_type(hint: Any) -> str:
         return literal(args)
     if origin and args:
         return f"{formatannotation(origin)}[{', '.join(map(argument_type, args))}]"
+    if isinstance(hint, type):
+        return hint.__name__
     return formatannotation(hint)
 
 
 @lru_cache
-def arguments(model: type[BaseModel]) -> tuple[str, ...]:
+def argument_types(model: type[BaseModel]) -> dict[str, str]:
     # Pydantic has already resolved local names and generic parameters.
     annotations = {name: field.annotation for name, field in model.model_fields.items()}
     hints = get_type_hints(SimpleNamespace(__annotations__=annotations))
+    return {name: argument_type(hint) for name, hint in hints.items()}
+
+
+def arguments(model: type[BaseModel], schema: dict[str, Any] | None = None) -> tuple[str, ...]:
+    hints = argument_types(model)
+    properties = (schema or {}).get("properties", {})
     result = []
     for name, field in model.model_fields.items():
         key = field.alias or name
         if not attribute(key):
             return ("**kwargs",)
         suffix = "" if field.is_required() else " = ..."
-        result.append(f"{key}: {argument_type(hints[name])}{suffix}")
+        prop = properties.get(key, {})
+        if suffix and "default" in prop:
+            suffix = f" = {prop['default']!r}"
+        result.append(f"{key}: {hints[name]}{suffix}")
     return tuple(result)
 
 
-def references(node: Any) -> Iterator[str]:
-    """Find references in the schema without following them."""
-    if isinstance(node, dict):
-        if isinstance(ref := node.get("$ref"), str):
-            yield ref
-        for value in node.values():
-            yield from references(value)
-    elif isinstance(node, list):
-        for item in node:
-            yield from references(item)
-
-
-def return_type(schema: dict[str, Any], *, paged: bool = False) -> str:
-    """Expand single references and name shared or recursive types."""
-    definitions = schema.get("$defs", {})
-    counts = Counter(references(schema)) if definitions else {}
-    shared = {key: value for key, value in definitions.items() if counts[f"#/$defs/{key}"] > 1}
-
-    def render(node: dict[str, Any] | bool) -> str:
-        if isinstance(node, bool):
-            return "Any" if node else "Never"
-        if ref := node.get("$ref"):
-            if not ref.startswith("#/$defs/"):
-                return "Any"
-            name = ref.removeprefix("#/$defs/")
-            return name if name in shared else render(definitions.get(name, {}))
-        if "const" in node:
-            return f"Literal[{node['const']!r}]"
-        if "enum" in node:
-            return literal(node["enum"])
-        choices = node.get("anyOf") or node.get("oneOf")
-        if choices:
-            return " | ".join(map(render, choices))
-        if parts := node.get("allOf"):
-            return " & ".join(map(render, parts))
-        kind = node.get("type")
-        if isinstance(kind, list):
-            return " | ".join(JSON_TYPES.get(item, "Any") for item in kind)
-        if kind == "array":
-            if items := node.get("prefixItems"):
-                return "[" + ", ".join(map(render, items)) + "]"
-            return f"list[{render(node.get('items', {}))}]"
-        if kind == "object":
-            if properties := node.get("properties"):
-                fields = (f"{key}: {render(value)}" for key, value in properties.items())
-                return "{" + ", ".join(fields) + "}"
-            values = list(node.get("patternProperties", {}).values())
-            if isinstance(extra := node.get("additionalProperties"), dict):
-                values.append(extra)
-            if values:
-                return f"dict[str, {' | '.join(map(render, values))}]"
-        return JSON_TYPES.get(kind, "Any")
-
-    if paged:
-        item = schema.get("properties", {}).get("items", {}).get("items", {})
-        lines = [f"Cursor[{render(item)}]"]
-    else:
-        lines = [render(schema)]
-    lines.extend(f"type {name} = {render(node)}" for name, node in shared.items())
-    return "\n".join(lines)
+@lru_cache
+def result_hint(kind: Any) -> str | None:
+    if kind in (str, int, float, bool, list, dict):
+        return kind.__name__
+    if get_origin(kind) in (Union, UnionType, list, dict):
+        try:
+            return return_type(TypeAdapter(kind).json_schema())
+        except (PydanticInvalidForJsonSchema, PydanticSchemaGenerationError):
+            return None
+    return None
 
 
 class Catalogue:
@@ -182,7 +132,9 @@ class Catalogue:
         for name, description in modules.items():
             add("modules", name, f"import {name}", description)
         for name, tool in bindings.tools.items():
-            args = arguments(tool.bound.args_model)
+            definition = bindings.ops.parent.adapter.describe_tool(tool)
+            assert definition is not None
+            args = arguments(tool.bound.args_model, definition.input_schema)
             if attribute(name) and name != "call":
                 call = f"tools.{name}"
             else:
@@ -196,10 +148,10 @@ class Catalogue:
                 if tool._code_mode_returns is None:
                     tool._code_mode_returns = return_type(schema, paged=tool.paged)
                 result = tool._code_mode_returns
-            elif tool.task or tool.task_optional:
-                kind = tool.bound.task_result
-                if kind in (str, int, float, bool, list, dict):
-                    result = kind.__name__
+            else:
+                result = result_hint(
+                    tool.bound.task_result if tool.task else tool.bound.immediate_result
+                )
             if tool.paged:
                 entry["returns"] = result or "Cursor[Any]"
                 entry["cursor"] = (
@@ -207,13 +159,24 @@ class Catalogue:
                     "await cursor.take(n) -> list[T], "
                     "await cursor.fetch_all() -> list[T], cursor.next_cursor"
                 )
-            elif tool.task:
-                entry["returns"] = "Job"
-                if result:
-                    entry["job_result"] = result
             elif name in bindings.ops.job_tools:
-                first, newline, definitions = (result or "Any").partition("\n")
-                entry["returns"] = f"{first} | Job{newline}{definitions}"
+                entry["returns"] = "Job"
+                final = result
+                if tool.task_optional:
+                    entry["immediate_result"] = result or "Any"
+                    first, newline, definitions = entry["immediate_result"].partition("\n")
+                    entry["returns"] = f"{first} | Job{newline}{definitions}"
+                    if tool.bound.task_result != tool.bound.immediate_result:
+                        final = (
+                            return_type(tool.task_output_schema)
+                            if tool.task_output_schema
+                            else result_hint(tool.bound.task_result)
+                        )
+                entry["job_result"] = final or "Any"
+                if tool.job_when:
+                    entry["job_when"] = tool.job_when
+                if tool.job_meta:
+                    entry["job_meta"] = tool.job_meta
             elif result:
                 entry["returns"] = result
         for spec in (*registry.resources_fixed.values(), *registry.resources_templated):

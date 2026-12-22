@@ -30,7 +30,7 @@ from aiohttp_tiny_mcp.protocol.models import (
     ToolDef,
     cache_ttl_milliseconds,
 )
-from aiohttp_tiny_mcp.protocol.schema import header_params, json_schema
+from aiohttp_tiny_mcp.protocol.schema import header_params, json_schema, return_type
 
 from .naming import checked_tool_name, template_variables
 
@@ -84,9 +84,9 @@ def choice_result(returns: Any) -> Any:
         return NO_CHOICE
     members = get_args(returns)
     results = [member for member in members if not is_handle(member)]
-    if len(results) != 1 or len(members) != 2:
+    if not results or len(members) != len(results) + 1:
         return NO_CHOICE
-    return results[0]
+    return Union[tuple(results)]  # noqa: UP007 -- dynamic members
 
 
 class Bound(Model):
@@ -120,7 +120,12 @@ class Bound(Model):
 
     @property
     def structured(self) -> bool:
-        return is_structured(self.task_result if self.can_return_task else self.returns)
+        return is_structured(self.immediate_result)
+
+    @property
+    def immediate_result(self) -> Any:
+        choice = choice_result(self.returns)
+        return self.returns if choice is NO_CHOICE else choice
 
     @property
     def returns_task(self) -> bool:
@@ -136,7 +141,9 @@ class Bound(Model):
     def task_result(self) -> Any:
         """The declared result of the task, or None where the annotation has none."""
         if self.can_return_task:
-            return choice_result(self.returns)
+            handle = next(member for member in get_args(self.returns) if is_handle(member))
+            args = handle.__pydantic_generic_metadata__["args"]
+            return args[0] if args else self.immediate_result
         if not self.returns_task:
             return None
         args = self.returns.__pydantic_generic_metadata__["args"]
@@ -168,6 +175,8 @@ class ToolSpec(Model):
     #: True for a tool that returns its result or a task. `output_schema` is
     #: then the schema of the result.
     task_optional: bool = False
+    job_when: str | None = None
+    job_meta: str | None = None
     task_output_schema: dict[str, Any] | None = None
     header_params: tuple[tuple[tuple[str, ...], str], ...] = ()
     annotations: Mapping[str, Any] = Field(default_factory=dict)
@@ -200,9 +209,13 @@ class ToolSpec(Model):
         scopes: Iterable[str] | None = None,
         min_revision: str | None = None,
         streaming: bool = False,
+        job_when: str | None = None,
+        job_meta: type[BaseModel] | None = None,
     ) -> ToolSpec:
         bound = Bound.of(fn)
         name = checked_tool_name(name or getattr(fn, "__name__", repr(fn)))
+        if (job_when or job_meta) and not (bound.returns_task or bound.can_return_task):
+            raise TypeError(f"{name}: job_when and job_meta require a task return annotation")
         schema = json_schema(bound.args_model)
         paged = isinstance(bound.returns, type) and issubclass(bound.returns, Page)
         if paged:
@@ -225,6 +238,8 @@ class ToolSpec(Model):
             paged=paged,
             task=bound.returns_task,
             task_optional=bound.can_return_task,
+            job_when=job_when,
+            job_meta=return_type(json_schema(job_meta)) if job_meta else None,
             task_output_schema=cls.declared_task_output(bound),
             header_params=header_params(schema),
             annotations=dict(annotations or {}),
@@ -239,7 +254,7 @@ class ToolSpec(Model):
             return json_schema(TaskHandle)
         if not bound.structured:
             return None
-        return json_schema(bound.task_result if bound.can_return_task else bound.returns)
+        return json_schema(bound.immediate_result)
 
     @staticmethod
     def declared_task_output(bound: Bound) -> dict[str, Any] | None:
@@ -263,7 +278,7 @@ class ToolSpec(Model):
         if self._with_task_tools is None:
             schema = None
             if self.output_schema is not None:
-                either = Union[self.bound.task_result, TaskHandle]  # noqa: UP007 -- a runtime type
+                either = Union[self.bound.immediate_result, TaskHandle]  # noqa: UP007 -- a runtime type
                 schema = {"type": "object", **TypeAdapter(either).json_schema()}
             spec = self.model_copy(
                 update={

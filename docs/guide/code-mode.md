@@ -342,6 +342,21 @@ When `sandbox.modules()` includes `tasks`, check the tool's `returns` field.
 A tool that always starts a task returns a `Job`. Its `job_result` field
 describes the declared result of `await job.wait()`. A tool that declares
 `TaskMaybe[T]` can return `T | Job`. Both paths give you the same result type.
+For an explicit union such as `Preview | TaskHandle[Report]`, check
+`immediate_result` for the preview and `job_result` for the report.
+
+Register a conditional task with
+`@registry.tool(job_when="wait=false", job_meta=Metadata)`.
+Use a Pydantic model for `Metadata`. These options describe the condition
+and the shape of the initial handle's `_meta`. The handler must implement
+the condition and supply the metadata. Direct clients that support tasks
+see these details in the tool description. In Code Mode, read `job_when`
+and `job_meta` from `sandbox.describe`. Tool signatures show defaults
+from the public input schema. An ellipsis indicates an unknown default.
+
+Read `job.meta` for the initial metadata. It defaults to an empty dictionary,
+including when you restore a job with `Job(id=job_id)`. Wait and cancellation
+use the ID and the current request credentials.
 
 ```{code-block} python
 import asyncio, tools

@@ -160,6 +160,7 @@ async def test_cursor_catalogue_and_continuation():
         catalogue = await client.read_resource("code-mode://tools")
         entry = next(t for t in json.loads(catalogue.contents[0].text) if t["name"] == "find-rows")
         assert entry["returns"] == "Cursor[{name: str}]"
+        assert "cursor: str | None = None" in entry["signature"]
         assert "fetch_all() -> list[T]" in entry["cursor"]
         assert "tools.call('find-rows'" in entry["signature"]
         guide = await client.read_resource("code-mode://guide")

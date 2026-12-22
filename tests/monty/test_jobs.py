@@ -743,3 +743,68 @@ except ToolError as exc:
         ]
         native = await client.call_tool("submit", {"name": "native"})
         assert native["_meta"]["ref"] == "native"
+
+
+@pytest.mark.parametrize("native", [True, False])
+async def test_conditional_job_discovery(native):
+    class Launch(BaseModel):
+        wait: bool = False
+        limit: int = 0
+
+    class Poll(BaseModel):
+        wait: float = 2.5
+
+    class Metadata(BaseModel):
+        ref: str
+        spid: int
+
+    registry = Registry("test", "1", extensions=[Tasks(tools=False), CodeMode()])
+
+    @registry.tool(job_when="wait=false", job_meta=Metadata)
+    async def start(args: Launch) -> Item | TaskHandle[dict[str, int]]:
+        return Item()
+
+    @registry.tool
+    async def poll(args: Poll) -> dict:
+        return {}
+
+    @registry.tool
+    async def choose(args: Launch) -> TaskMaybe[Item | str]:
+        return Item()
+
+    @registry.tool
+    async def unknown(args: Launch) -> TaskHandle:
+        raise NotImplementedError
+
+    extensions = {TASKS_EXTENSION: {}} if native else {}
+    async with (
+        serving(registry) as url,
+        Client(url, pick("2026-07-28"), extensions=extensions) as client,
+    ):
+        direct = {tool.name: tool for tool in await client.list_tools()}
+        props = direct["start"].input_schema["properties"]
+        assert props["wait"]["default"] is False
+        assert props["limit"]["default"] == 0
+        assert ("unknown" in direct) is native
+        assert ("wait=false" in direct["start"].description) is native
+        assert ("{ref: str, spid: int}" in direct["start"].description) is native
+        reply = await client.call_tool(
+            "code_mode",
+            {
+                "code": """
+import sandbox
+[sandbox.describe("tools." + name) for name in ["start", "poll", "choose", "unknown"]]
+"""
+            },
+        )
+        start, poll, choose, unknown = reply.structured_content
+        assert "wait: bool = False, limit: int = 0" in start["signature"]
+        assert start["job_when"] == "wait=false"
+        assert start["job_meta"] == "{ref: str, spid: int}"
+        assert start["immediate_result"] == "{name: str}"
+        assert start["job_result"] == "dict[str, int]"
+        assert "wait: float = 2.5" in poll["signature"]
+        assert poll["returns"] == "dict"
+        assert "job_when" not in poll
+        assert choose["immediate_result"] == choose["job_result"] == "{name: str} | str"
+        assert unknown["job_result"] == "Any"
