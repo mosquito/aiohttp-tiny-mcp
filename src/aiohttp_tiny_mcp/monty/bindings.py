@@ -168,7 +168,7 @@ class Bindings:
                 if params.name not in self.ops.job_tools:
                     raise RuntimeError("Job unavailable.")
                 task_id = result.task_id
-                return None
+                return result.wire().get("_meta", {})
             return tool_value(result)
 
         value = await self.run(arguments, invoke, resuming=previous is not None)
@@ -330,7 +330,7 @@ class Bindings:
         if not isinstance(value, monty.MontyClassProxy):
             return value
         fields = value.attributes
-        if self.has_jobs and value.name == "Job" and fields.keys() == {"id"}:
+        if self.has_jobs and value.name == "Job" and fields.keys() == {"id", "meta"}:
             return f"Job(id={fields['id']!r})"
         if value.name == "URL" and fields.keys() == URL_FIELDS:
             try:

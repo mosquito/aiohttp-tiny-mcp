@@ -1,5 +1,5 @@
 """Use from tasks import Job and await job.wait(). Save job.id and restore with Job(id=job_id).
-Use await job.cancel() to request cancellation."""
+Read initial metadata from job.meta. Use await job.cancel() to request cancellation."""
 
 import asyncio
 
@@ -9,10 +9,11 @@ pending = {}
 
 
 class Job:
-    def __init__(self, id):
+    def __init__(self, id, meta=None):
         if not isinstance(id, str) or not id:
             raise RuntimeError("Job unavailable.")
         self.id = id
+        self.meta = {} if meta is None else meta
 
     async def wait(self):
         if self.id not in pending:
@@ -28,4 +29,4 @@ class Job:
 
 def unpack(pair):
     task_id, value = pair
-    return value if task_id is None else Job(id=task_id)
+    return value if task_id is None else Job(id=task_id, meta=value)

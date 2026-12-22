@@ -696,3 +696,50 @@ await job.wait()
             )
             assert reply.structured_content == "next"
             assert work.cancellations == ["next", "next"]
+
+
+async def test_job_handle_metadata():
+    registry = Registry("test", "1", extensions=[Tasks(), CodeMode()])
+
+    @registry.tool
+    async def submit(args: Item, ex: Exchange) -> TaskMaybe[Item]:
+        if args.name == "now":
+            return args
+        handle = await ex.create_task_handle()
+        if args.name == "pending":
+            return handle
+        await registry.tasks.set_result(handle.task_id, args)
+        return handle.model_copy(update={"_meta": {"ref": args.name}})
+
+    code = """
+import asyncio, tools
+from tasks import Job
+one, two = await asyncio.gather(tools.submit(name="one"), tools.submit(name="two"))
+values = await asyncio.gather(one.wait(), two.wait())
+saved = Job(id=one.id)
+pending = await tools.submit(name="pending")
+pending.meta["id"] = one.id
+await pending.cancel()
+try:
+    await pending.wait()
+except ToolError as exc:
+    error = str(exc)
+[one.meta, two.meta, values, saved.meta, await saved.wait(),
+ await tools.submit(name="now"), "cancel" in error.lower()]
+"""
+    async with (
+        serving(registry) as url,
+        Client(url, pick("2026-07-28"), extensions={TASKS_EXTENSION: {}}) as client,
+    ):
+        reply = await client.call_tool("code_mode", {"code": code})
+        assert reply.structured_content == [
+            {"ref": "one"},
+            {"ref": "two"},
+            [{"name": "one"}, {"name": "two"}],
+            {},
+            {"name": "one"},
+            {"name": "now"},
+            True,
+        ]
+        native = await client.call_tool("submit", {"name": "native"})
+        assert native["_meta"]["ref"] == "native"
