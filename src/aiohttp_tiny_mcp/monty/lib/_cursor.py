@@ -1,5 +1,7 @@
 """The cursor that a paged tool returns. The generated tools module imports it."""
 
+from collections import deque
+
 
 class Cursor:
     def __init__(self, name, arguments):
@@ -7,8 +9,7 @@ class Cursor:
         self.arguments = arguments
         self.next_cursor = arguments.get("cursor")
         self.done = False
-        # Keep unread items in reverse order so each item costs one pop.
-        self.rest = []
+        self.rest = deque()
 
     def keep(self, page):
         items, token = page
@@ -21,9 +22,8 @@ class Cursor:
         return CursorItems(self)
 
     def remainder(self):
-        items = self.rest
-        self.rest = []
-        items.reverse()
+        items = list(self.rest)
+        self.rest.clear()
         return items
 
     async def next(self):
@@ -57,8 +57,7 @@ class Cursor:
         items = []
         while len(items) < n and (page := await self.next()) is not None:
             items.extend(page)
-        self.rest = items[n:]
-        self.rest.reverse()
+        self.rest.extend(items[n:])
         return items[:n]
 
     async def fetch_all(self):
@@ -86,6 +85,5 @@ class CursorItems:
 
     def __next__(self):
         while not self.cursor.rest:
-            self.cursor.rest = next(self.cursor)
-            self.cursor.rest.reverse()
-        return self.cursor.rest.pop()
+            self.cursor.rest.extend(next(self.cursor))
+        return self.cursor.rest.popleft()
