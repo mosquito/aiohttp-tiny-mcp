@@ -118,14 +118,13 @@ class Operations(Dispatcher):
                 # The sandbox can supply any id. Only the store identifies the issuing tool.
                 tasks = self.registry.tasks
                 owner = owner_of(ex)
-                record = await tasks.read(ex.job.task_id, owner)
-                if record.tool not in self.job_tools:
-                    raise TaskNotFound(record.id)
+                ex.task_tools = self.job_tools
                 if isinstance(ex.job, TaskCancel):
                     return Value(result=CallToolResult.of(await mcp_task_cancel(ex.job, ex)))
                 if isinstance(ex.job, TaskUpdate):
+                    await tasks.read_for(ex.job.task_id, owner, ex)
                     return Value(result=CallToolResult.of(await mcp_task_update(ex.job, ex)))
-                record = await tasks.wait(record.id, owner, ex.job.wait, exchange=ex)
+                record = await tasks.wait(ex.job.task_id, owner, ex.job.wait, exchange=ex)
                 if record.requests:
                     return NeedsInput(record.requests)
                 return Value(result=task_result(record, ex))

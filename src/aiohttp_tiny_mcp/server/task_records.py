@@ -357,6 +357,18 @@ class TaskRecords:
         await self.read(task_id, owner)
         await self.change(task_id, replies=replies)
 
+    async def read_for(
+        self, task_id: str, owner: str | None, exchange: Exchange | None
+    ) -> TaskRecord:
+        record = await self.read(task_id, owner)
+        if (
+            exchange is not None
+            and exchange.task_tools is not None
+            and record.tool not in exchange.task_tools
+        ):
+            raise TaskNotFound(task_id)
+        return record
+
     async def wait(
         self,
         task_id: str,
@@ -376,7 +388,7 @@ class TaskRecords:
         deadline = loop.time() + min(max(seconds, 0), self.max_wait)
         while True:
             changed = self.changed
-            record = await self.read(task_id, owner)
+            record = await self.read_for(task_id, owner, exchange)
             if exchange is not None and self.observer is not None:
                 record = await self.observer.observe(exchange, record)
                 changed = self.changed
@@ -440,7 +452,7 @@ class TaskRecords:
         A coroutine in this process stops. Work in a different process
         continues, and its late result is dropped.
         """
-        record = await self.read(task_id, owner)
+        record = await self.read_for(task_id, owner, exchange)
         if exchange is not None and self.observer is not None:
             return await self.observer.cancel(exchange, record)
         await self.drop(task_id)

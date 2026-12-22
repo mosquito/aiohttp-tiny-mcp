@@ -363,16 +363,38 @@ errors
     assert first == second and message in first
 
 
-async def test_task_without_an_issuing_tool_is_unavailable(run_code):
-    registry = Registry("test", "1", extensions=[Tasks(), CodeMode()])
+@pytest.mark.parametrize("action", ["wait", "cancel"])
+async def test_task_without_an_issuing_tool_is_unavailable(run_code, action):
+    work = ExternalWork()
+    registry = Registry("test", "1", extensions=[Tasks(observer=work), CodeMode()])
     reports(registry, [])
     other = await registry.tasks.open()
     await registry.tasks.set_result(other.id, "unrelated")
     code = f"""
 from tasks import Job
-await Job(id={other.id!r}).wait()
+await Job(id={other.id!r}).{action}()
 """
     assert "Job unavailable." in await run_code(registry, code, error=True)
+    assert not work.reads and not work.cancellations
+
+
+async def test_completed_job_reads_the_store_once(run_code, monkeypatch):
+    registry = Registry("test", "1", extensions=[Tasks(), CodeMode()])
+    reports(registry, [])
+    tasks = registry.tasks
+    record = await tasks.open(tool="build")
+    await tasks.set_result(record.id, "done")
+    reads = []
+    get = tasks.store.get
+
+    async def count(key):
+        reads.append(key)
+        return await get(key)
+
+    monkeypatch.setattr(tasks.store, "get", count)
+    code = f"from tasks import Job\nawait Job(id={record.id!r}).wait()"
+    assert await run_code(registry, code) == "done"
+    assert reads.count(tasks.key(record.id)) == 1
 
 
 @pytest.mark.parametrize("native", [True, False])
