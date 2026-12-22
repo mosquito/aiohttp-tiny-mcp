@@ -78,6 +78,8 @@ def arguments(model: type[BaseModel], schema: dict[str, Any] | None = None) -> t
 
 @lru_cache
 def result_hint(kind: Any) -> str | None:
+    if kind is NoneType:
+        return "Literal['null']"
     if kind in (str, int, float, bool, list, dict):
         return kind.__name__
     alias = sys.version_info >= (3, 12) and isinstance(kind, typing.TypeAliasType)
