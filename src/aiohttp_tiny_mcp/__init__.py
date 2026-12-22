@@ -75,6 +75,7 @@ from .server.registry import Registry
 from .server.request_state import RequestStates
 from .server.sse import SseEndpoint
 from .server.stdio import run_stdio, serve_stdio
+from .server.task_records import TaskObserver
 from .storage.hub import Hub, MemoryHub
 from .storage.namespaces import namespace
 from .storage.sessions import MemorySessionStore, SessionRecord, SessionStore
@@ -148,6 +149,7 @@ __all__ = [
     "TokenVerifier",
     "TaskHandle",
     "TaskMaybe",
+    "TaskObserver",
     "TaskState",
     "TaskStatus",
     "Text",

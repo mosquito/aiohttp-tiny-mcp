@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+from dataclasses import replace
 
 import pytest
 from pydantic import BaseModel
@@ -9,6 +10,7 @@ from aiohttp_tiny_mcp import (
     AdapterSet,
     CallToolResult,
     Client,
+    ClientTask,
     Exchange,
     Failure,
     FailureKind,
@@ -613,3 +615,84 @@ except ToolError as exc:
         "The program reached its call limit.",
     ]
     assert started == ["first", "second"]
+
+
+class ExternalWork:
+    def __init__(self):
+        self.reads = []
+        self.cancellations = []
+
+    async def observe(self, ex, record):
+        key = ex.request.headers["X-Key"]
+        self.reads.append(key)
+        if key == "pending":
+            return record
+        tasks = ex.registry.tasks
+        if not record.status.is_final():
+            await tasks.set_result(record.id, "reference")
+            record = await tasks.read(record.id, record.owner)
+        return replace(record, result=CallToolResult.of(key).wire())
+
+    async def cancel(self, ex, record):
+        self.cancellations.append(ex.request.headers["X-Key"])
+        tasks = ex.registry.tasks
+        await tasks.set_result(record.id, "reference")
+        return await tasks.cancel(record.id, record.owner)
+
+
+@pytest.mark.parametrize("native", [True, False])
+async def test_request_observer(native):
+    work = ExternalWork()
+    registry = Registry("test", "1", extensions=[Tasks(observer=work, max_wait=0.02), CodeMode()])
+    ids = []
+    queue(registry, ids)
+    adapter = pick("2026-07-28")
+    extensions = {TASKS_EXTENSION: {}} if native else {}
+    async with serving(registry) as url:
+        async with Client(url, adapter, headers={"X-Key": "first"}) as client:
+            reply = await client.call_tool(
+                "code_mode",
+                {
+                    "code": """
+import tools
+job = await tools.start()
+other = await tools.start()
+denied = await tools.start(name="owner")
+try:
+    await denied.wait()
+except ToolError as exc:
+    error = str(exc)
+[await job.wait(), error]
+"""
+                },
+            )
+            assert reply.structured_content == ["first", "Job unavailable."]
+            assert work.reads == ["first"]
+            assert (await registry.tasks.read(ids[0])).result == CallToolResult.of(
+                "reference"
+            ).wire()
+        async with Client(url, adapter, headers={"X-Key": "pending"}) as client:
+            reply = await asyncio.wait_for(
+                client.call_tool("mcp_task_get", {"task_id": ids[1], "state": True, "wait": 10}), 1
+            )
+            assert reply.structured_content["status"] == "working"
+            assert work.reads == ["first", "pending", "pending"]
+        async with Client(url, adapter, extensions=extensions, headers={"X-Key": "next"}) as client:
+            state = await ClientTask(ids[0], client, native).get()
+            assert state.result == CallToolResult.of("next")
+            await ClientTask(ids[1], client, native).cancel()
+            assert work.cancellations == ["next"]
+            assert (await registry.tasks.read(ids[1])).status == TaskStatus.COMPLETED
+            reply = await client.call_tool(
+                "code_mode",
+                {
+                    "code": """
+import tools
+job = await tools.start()
+await job.cancel()
+await job.wait()
+"""
+                },
+            )
+            assert reply.structured_content == "next"
+            assert work.cancellations == ["next", "next"]

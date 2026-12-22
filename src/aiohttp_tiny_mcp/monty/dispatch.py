@@ -125,8 +125,7 @@ class Operations(Dispatcher):
                     return Value(result=CallToolResult.of(await mcp_task_cancel(ex.job, ex)))
                 if isinstance(ex.job, TaskUpdate):
                     return Value(result=CallToolResult.of(await mcp_task_update(ex.job, ex)))
-                if not record.requests and not record.status.is_final():
-                    record = await tasks.wait(record.id, owner, ex.job.wait)
+                record = await tasks.wait(record.id, owner, ex.job.wait, exchange=ex)
                 if record.requests:
                     return NeedsInput(record.requests)
                 return Value(result=task_result(record, ex))

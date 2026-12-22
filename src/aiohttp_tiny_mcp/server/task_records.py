@@ -14,7 +14,7 @@ import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from aiohttp_tiny_mcp.protocol.core import (
     Answer,
@@ -28,6 +28,9 @@ from aiohttp_tiny_mcp.storage.namespaces import current
 from aiohttp_tiny_mcp.storage.sessions import SessionStore
 
 from .tasks import stop
+
+if TYPE_CHECKING:
+    from .exchange import Exchange
 
 log = logging.getLogger(__name__)
 
@@ -131,6 +134,18 @@ def positive(name: str, value: float) -> float:
     return value
 
 
+class TaskObserver(Protocol):
+    """Resolve external work after the store checks the caller and namespace."""
+
+    async def observe(self, ex: Exchange, record: TaskRecord) -> TaskRecord:
+        """Poll once or expand a stored result for this request."""
+        ...
+
+    async def cancel(self, ex: Exchange, record: TaskRecord) -> TaskRecord:
+        """Apply cancellation and return the winning state."""
+        ...
+
+
 class TaskRecords:
     """Create, read and finish tasks in a shared store.
 
@@ -147,11 +162,13 @@ class TaskRecords:
         poll_interval: float = 5,
         max_wait: float = 120,
         clock: Callable[[], float] = time.time,
+        observer: TaskObserver | None = None,
         announce: Callable[[TaskRecord], Awaitable[None]] | None = None,
     ) -> None:
         self.store = store
         #: Gets the new record after each write to a task.
         self.announce = announce
+        self.observer = observer
         self.retention = positive("retention", retention)
         self.poll_interval = positive("poll_interval", poll_interval)
         self.max_wait = positive("max_wait", max_wait)
@@ -346,6 +363,7 @@ class TaskRecords:
         owner: str | None = None,
         seconds: float = 0,
         *,
+        exchange: Exchange | None = None,
         answer_key: str | None = None,
     ) -> TaskRecord:
         """Read a task, and wait up to `seconds` while it is not final.
@@ -359,6 +377,9 @@ class TaskRecords:
         while True:
             changed = self.changed
             record = await self.read(task_id, owner)
+            if exchange is not None and self.observer is not None:
+                record = await self.observer.observe(exchange, record)
+                changed = self.changed
             left = deadline - loop.time()
             ready = (
                 answer_key in record.responses if answer_key is not None else bool(record.requests)
@@ -411,13 +432,17 @@ class TaskRecords:
             job.cancel()
         return cancelled
 
-    async def cancel(self, task_id: str, owner: str | None = None) -> TaskRecord:
+    async def cancel(
+        self, task_id: str, owner: str | None = None, *, exchange: Exchange | None = None
+    ) -> TaskRecord:
         """Cancel a task for a caller. Raise `TaskNotFound` when the caller has no access.
 
         A coroutine in this process stops. Work in a different process
         continues, and its late result is dropped.
         """
-        await self.read(task_id, owner)
+        record = await self.read(task_id, owner)
+        if exchange is not None and self.observer is not None:
+            return await self.observer.cancel(exchange, record)
         await self.drop(task_id)
         return await self.read(task_id, owner)
 

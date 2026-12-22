@@ -13,6 +13,7 @@ from aiohttp_tiny_mcp.server.extension_tools import declares
 from aiohttp_tiny_mcp.server.task_records import (
     TaskContext,
     TaskNotFound,
+    TaskObserver,
     TaskRecord,
     TaskRecords,
     positive,
@@ -72,7 +73,7 @@ async def get_task(args: TaskParams, ex: Exchange) -> ExtensionResult:
     """Return the state of a task, with its result when the task is complete."""
     require_declaration(ex)
     try:
-        record = await ex.registry.tasks.read(args.task_id, owner_of(ex))
+        record = await ex.registry.tasks.wait(args.task_id, owner_of(ex), exchange=ex)
     except TaskNotFound:
         raise not_found(args.task_id) from None
     return ExtensionResult.model_validate(record.state())
@@ -82,7 +83,7 @@ async def cancel_task(args: TaskParams, ex: Exchange) -> ExtensionResult:
     """Cancel a task. The reply is an empty acknowledgement."""
     require_declaration(ex)
     try:
-        await ex.registry.tasks.cancel(args.task_id, owner_of(ex))
+        await ex.registry.tasks.cancel(args.task_id, owner_of(ex), exchange=ex)
     except TaskNotFound:
         raise not_found(args.task_id) from None
     return ExtensionResult()
@@ -121,10 +122,12 @@ class Tasks(Extension):
         poll_interval: float = 5,
         max_wait: float = 120,
         tools: bool = True,
+        observer: TaskObserver | None = None,
     ) -> None:
         # The native methods need the per-request declaration of 2026-07-28.
         super().__init__(TASKS_EXTENSION)
         self.store = store
+        self.observer = observer
         self.retention = positive("retention", retention)
         self.poll_interval = positive("poll_interval", poll_interval)
         self.max_wait = positive("max_wait", max_wait)
@@ -152,7 +155,8 @@ class Tasks(Extension):
             poll_interval=self.poll_interval,
             max_wait=self.max_wait,
             announce=announce,
+            observer=self.observer,
         )
 
 
-__all__ = ["TASKS_EXTENSION", "TASK_NOTIFICATION", "TaskContext", "Tasks"]
+__all__ = ["TASKS_EXTENSION", "TASK_NOTIFICATION", "TaskContext", "TaskObserver", "Tasks"]
