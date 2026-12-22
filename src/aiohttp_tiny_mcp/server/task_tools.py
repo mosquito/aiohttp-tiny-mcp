@@ -7,6 +7,7 @@ read the task with the tool `mcp_task_get`, which the extension declares.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -179,8 +180,12 @@ def handle_result(handle: TaskHandle[Any], ex: Exchange) -> CallToolResult:
         f"Task {handle.task_id} started. To get the result, call mcp_task_get with "
         f'task_id="{handle.task_id}" and wait={suggested_wait(ex)}.'
     )
+    wire = handle.wire()
+    content = [TextContent(text=text)]
+    if ex.adapter.version < "2025-06-18" and "_meta" in wire:
+        content.append(TextContent(text=json.dumps(wire)))
     return CallToolResult(
-        content=[TextContent(text=text)],
-        structured_content=handle.wire(),
+        content=content,
+        structured_content=wire,
         meta=Meta.model_validate({TASK_ID_KEY: handle.task_id}),
     )

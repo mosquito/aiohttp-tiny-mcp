@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import sys
 from typing import Any
 
@@ -844,3 +845,25 @@ async def test_task_update_ignores_unknown_keys():
             assert await jobs.status(created["taskId"]) is TaskStatus.WORKING
         finally:
             await client.__aexit__(None, None, None)
+
+
+@pytest.mark.parametrize("version", OVER_HTTP)
+async def test_tool_handle_preserves_dispatch_metadata(version):
+    registry = Registry("jobs", "1", extensions=[Tasks()])
+
+    @registry.tool
+    async def start(args: Args, ex: Exchange) -> TaskHandle[Report]:
+        handle = await ex.create_task_handle()
+        return TaskHandle.model_validate({**handle.wire(), "_meta": {"pages": args.pages}})
+
+    async with serving(registry) as url:
+        async with Client(url, pick(version)) as client:
+            await client.initialize()
+            result = await client.call_tool("start", {"pages": 5})
+            wire = (
+                result.structured_content
+                if version in STRUCTURED
+                else json.loads(result.content[1].text)
+            )
+            assert wire["taskId"] == task_id_of(result)
+            assert wire["_meta"] == {"pages": 5}
