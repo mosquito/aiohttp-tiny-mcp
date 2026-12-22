@@ -5,7 +5,7 @@ DEFAULT_GUIDE = (
 
 Pass Python source in `code`. Each program starts in a fresh sandbox.
 The last expression gives the JSON result. Use string keys and finite numbers.
-Use `return value` at the top level to stop early. The sandbox ignores `print`.
+Use `return value` at the top level to stop early.
 
 ## Find operations
 
@@ -44,6 +44,25 @@ rows = list(csv.DictReader(lines))
 {"counts": dict(Counter(row["status"] for row in rows)),
  "median_ms": statistics.median([int(row["ms"]) for row in rows])}
 ```
+
+## Python subset
+
+The sandbox discards `print` output. Use the last expression for the result.
+
+The program cannot start if it contains `del`, `yield`, `async for`,
+async comprehensions, `async with`, method decorators (`@property`,
+`@staticmethod`, `@classmethod`) or `except*`.
+To remove a key, use `d.pop(k, None)`.
+
+Other limits apply at run time. Call `Base.__init__(self)` directly because
+the sandbox has no `super()`.
+You cannot subclass `Exception`. Give exceptions zero arguments or one string.
+Use `key=lambda s: s.lower()` because you cannot pass `str.lower` as a value.
+Give `re.sub` a replacement string. It cannot call a replacement function.
+
+The sandbox lacks `dir`, `vars`, `callable`, `asyncio.wait_for`,
+`asyncio.Semaphore`, `asyncio.TaskGroup`, `dataclasses.asdict` and
+`collections.OrderedDict`.
 
 ## Combine calls
 
