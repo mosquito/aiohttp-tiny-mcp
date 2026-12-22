@@ -1,6 +1,8 @@
 import asyncio
 import json
 import re
+import sys
+import typing
 from dataclasses import replace
 
 import pytest
@@ -808,3 +810,33 @@ import sandbox
         assert "job_when" not in poll
         assert choose["immediate_result"] == choose["job_result"] == "{name: str} | str"
         assert unknown["job_result"] == "Any"
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="PEP 695 requires Python 3.12")
+async def test_named_union_preserves_immediate_and_final_results(run_code):
+    class Handle(BaseModel):
+        spid: int
+
+    SubmissionResult = typing.TypeAliasType("SubmissionResult", Handle | Item)
+    registry = Registry("test", "1", extensions=[Tasks(), CodeMode()])
+
+    @registry.tool
+    async def same(args: Item) -> TaskMaybe[SubmissionResult]:
+        return args
+
+    @registry.tool
+    async def distinct(args: Item) -> TaskHandle[Item] | SubmissionResult:
+        return args
+
+    same_entry, distinct_entry = await run_code(
+        registry,
+        """
+import sandbox
+[sandbox.describe("tools.same"), sandbox.describe("tools.distinct")]
+""",
+    )
+    for entry in (same_entry, distinct_entry):
+        assert entry["immediate_result"] == "{spid: int} | {name: str}"
+        assert entry["returns"] == "{spid: int} | {name: str} | Job"
+    assert same_entry["job_result"] == same_entry["immediate_result"]
+    assert distinct_entry["job_result"] == "{name: str}"

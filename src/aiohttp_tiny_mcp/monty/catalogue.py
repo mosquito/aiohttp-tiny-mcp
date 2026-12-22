@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import keyword
+import sys
+import typing
 from collections.abc import Iterable
 from enum import Enum
 from functools import cached_property, lru_cache
@@ -78,7 +80,8 @@ def arguments(model: type[BaseModel], schema: dict[str, Any] | None = None) -> t
 def result_hint(kind: Any) -> str | None:
     if kind in (str, int, float, bool, list, dict):
         return kind.__name__
-    if get_origin(kind) in (Union, UnionType, list, dict):
+    alias = sys.version_info >= (3, 12) and isinstance(kind, typing.TypeAliasType)
+    if alias or get_origin(kind) in (Union, UnionType, list, dict):
         try:
             return return_type(TypeAdapter(kind).json_schema())
         except (PydanticInvalidForJsonSchema, PydanticSchemaGenerationError):
