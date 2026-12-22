@@ -351,13 +351,11 @@ describes the declared result of `await job.wait()`. A tool that declares
 For an explicit union such as `Preview | TaskHandle[Report]`, check
 `immediate_result` for the preview and `job_result` for the report.
 
-Register a conditional task with
-`@registry.tool(job_when="wait=false", job_meta=Metadata)`.
-Use a Pydantic model for `Metadata`. These options describe the condition
-and the shape of the initial handle's `_meta`. The handler must implement
-the condition and supply the metadata. Direct clients that support tasks
-see these details in the tool description. In Code Mode, read `job_when`
-and `job_meta` from `sandbox.describe`. Tool signatures show defaults
+Explain when the tool returns a task in its docstring. Use
+`@registry.tool(job_meta=Metadata)` with a Pydantic model to describe
+the handle's `_meta`. The handler supplies the metadata. Direct clients
+that support tasks see its shape in the tool description. In Code Mode,
+read `description` and `job_meta` from `sandbox.describe`. Tool signatures show defaults
 from the public input schema. An ellipsis indicates an unknown default.
 
 Read `job.meta` for the initial metadata. It defaults to an empty dictionary,

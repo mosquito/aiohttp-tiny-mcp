@@ -22,6 +22,8 @@ from .runtime import bounded_json
 from .stdlib import STANDARD_MODULES
 
 if TYPE_CHECKING:
+    from aiohttp_tiny_mcp.server.specs import ToolSpec
+
     from .bindings import Bindings
 
 
@@ -91,6 +93,27 @@ def result_hint(kind: Any) -> str | None:
     return None
 
 
+def result_types(tool: ToolSpec) -> tuple[str | None, str | None]:
+    """Render the immediate and final results once per tool."""
+    if tool._code_mode_returns is None:
+        schema = tool.output_schema
+        immediate = None
+        if not tool.task:
+            immediate = (
+                return_type(schema, paged=tool.paged)
+                if schema
+                else result_hint(tool.bound.immediate_result)
+            )
+        final = None
+        if tool.task_optional and tool.bound.task_result == tool.bound.immediate_result:
+            final = immediate
+        elif tool.task or tool.task_optional:
+            schema = tool.task_output_schema
+            final = return_type(schema) if schema else result_hint(tool.bound.task_result)
+        tool._code_mode_returns = immediate, final
+    return tool._code_mode_returns
+
+
 class Catalogue:
     def __init__(self, bindings: Bindings) -> None:
         self.bindings = bindings
@@ -147,16 +170,7 @@ class Catalogue:
                 args = (repr(name), *args)
             add("tools", name, f"await {call}({', '.join(args)})", tool.description)
             entry = groups["tools"][name]
-            schema = tool.task_output_schema if tool.task else tool.output_schema
-            result = None
-            if schema is not None:
-                if tool._code_mode_returns is None:
-                    tool._code_mode_returns = return_type(schema, paged=tool.paged)
-                result = tool._code_mode_returns
-            else:
-                result = result_hint(
-                    tool.bound.task_result if tool.task else tool.bound.immediate_result
-                )
+            result, final = result_types(tool)
             if tool.paged:
                 entry["returns"] = result or "Cursor[Any]"
                 entry["cursor"] = (
@@ -167,20 +181,11 @@ class Catalogue:
                 )
             elif name in bindings.ops.job_tools:
                 entry["returns"] = "Job"
-                final = result
                 if tool.task_optional:
                     entry["immediate_result"] = result or "Any"
                     first, newline, definitions = entry["immediate_result"].partition("\n")
                     entry["returns"] = f"{first} | Job{newline}{definitions}"
-                    if tool.bound.task_result != tool.bound.immediate_result:
-                        final = (
-                            return_type(tool.task_output_schema)
-                            if tool.task_output_schema
-                            else result_hint(tool.bound.task_result)
-                        )
                 entry["job_result"] = final or "Any"
-                if tool.job_when:
-                    entry["job_when"] = tool.job_when
                 if tool.job_meta:
                     entry["job_meta"] = tool.job_meta
             elif result:

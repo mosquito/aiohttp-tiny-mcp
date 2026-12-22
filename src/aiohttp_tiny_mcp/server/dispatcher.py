@@ -405,13 +405,9 @@ class Dispatcher:
                 definition = definition.model_copy(
                     update={"output_schema": spec.task_output_schema}
                 )
-            if forms.available and (spec.job_when or spec.job_meta):
-                parts = [definition.description or ""]
-                if spec.job_when:
-                    parts.append(f"Can return a task when {spec.job_when}.")
-                if spec.job_meta:
-                    parts.append(f"Task handle _meta: {spec.job_meta}")
-                definition = definition.model_copy(update={"description": "\n".join(parts).strip()})
+            if forms.available and spec.job_meta:
+                description = f"{definition.description or ''}\nTask handle _meta: {spec.job_meta}"
+                definition = definition.model_copy(update={"description": description.strip()})
             tools.append(definition)
         tools.sort(key=lambda item: item.name)
         found = self.paged(ex, tools, lambda item: item.name)

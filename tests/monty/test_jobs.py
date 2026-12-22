@@ -784,8 +784,9 @@ async def test_conditional_job_discovery(native):
 
     registry = Registry("test", "1", extensions=[Tasks(tools=False), CodeMode()])
 
-    @registry.tool(job_when="wait=false", job_meta=Metadata)
+    @registry.tool(job_meta=Metadata)
     async def start(args: Launch) -> Item | TaskHandle[dict[str, int]]:
+        """May return a task with wait=false."""
         return Item()
 
     @registry.tool
@@ -810,7 +811,7 @@ async def test_conditional_job_discovery(native):
         assert props["wait"]["default"] is False
         assert props["limit"]["default"] == 0
         assert ("unknown" in direct) is native
-        assert ("wait=false" in direct["start"].description) is native
+        assert "wait=false" in direct["start"].description
         assert ("{ref: str, spid: int}" in direct["start"].description) is native
         reply = await client.call_tool(
             "code_mode",
@@ -823,13 +824,13 @@ import sandbox
         )
         start, poll, choose, unknown = reply.structured_content
         assert "wait: bool = False, limit: int = 0" in start["signature"]
-        assert start["job_when"] == "wait=false"
+        assert "wait=false" in start["description"]
         assert start["job_meta"] == "{ref: str, spid: int}"
         assert start["immediate_result"] == "{name: str}"
         assert start["job_result"] == "dict[str, int]"
         assert "wait: float = 2.5" in poll["signature"]
         assert poll["returns"] == "dict"
-        assert "job_when" not in poll
+        assert "job_meta" not in poll
         assert choose["immediate_result"] == choose["job_result"] == "{name: str} | str"
         assert unknown["job_result"] == "Any"
 
