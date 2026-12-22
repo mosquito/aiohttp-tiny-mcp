@@ -479,7 +479,7 @@ $ pip install 'aiohttp-tiny-mcp[monty]'
 ```
 
 [Monty](https://github.com/pydantic/monty) is the sandbox interpreter.
-It supports a subset of Python and its standard library.
+It supports a [subset of Python and its standard library](https://pydantic.dev/docs/monty/limitations/).
 
 If you already have a server, add these lines before you start it.
 Your existing handlers keep their signatures.

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 
 import pytest
 from pydantic import BaseModel
@@ -29,6 +30,85 @@ async def test_program():
         assert before["max_calls"] == 9
         assert before["max_total_sleep_secs"] == 0
         assert "usage" not in before
+
+
+UNSUPPORTED_SYNTAX = {
+    "del": "d = {}\ndel d['key']",
+    "yield": "def f():\n    yield 1",
+    "async for": "async def f(xs):\n    async for x in xs:\n        pass",
+    "async with": "async def f(x):\n    async with x:\n        pass",
+    "@property": "class C:\n    @property\n    def x(self): return 1",
+    "@staticmethod": "class C:\n    @staticmethod\n    def x(): return 1",
+    "@classmethod": "class C:\n    @classmethod\n    def x(cls): return 1",
+    "except*": "try:\n    pass\nexcept* ValueError:\n    pass",
+}
+
+RUNTIME_ERRORS = {
+    "super()": ("class C:\n    def __init__(self): super().__init__()\nC()", "NameError"),
+    "Exception": ("class E(Exception): pass", "TypeError"),
+    "str.lower": ("sorted(['B', 'a'], key=str.lower)", "AttributeError"),
+    "re.sub": ("import re\nre.sub('a', lambda m: 'b', 'a')", "TypeError"),
+    "dir": ("dir([])", "NameError"),
+    "vars": ("vars()", "NameError"),
+    "callable": ("callable(str)", "NameError"),
+    "asyncio.wait_for": ("import asyncio\nasyncio.wait_for", "AttributeError"),
+    "asyncio.Semaphore": ("import asyncio\nasyncio.Semaphore", "AttributeError"),
+    "asyncio.TaskGroup": ("import asyncio\nasyncio.TaskGroup", "AttributeError"),
+    "dataclasses.asdict": ("import dataclasses\ndataclasses.asdict", "AttributeError"),
+    "collections.OrderedDict": ("from collections import OrderedDict", "ImportError"),
+}
+
+
+def test_python_subset_coverage():
+    section = CodeMode.GUIDE.split("## Python subset\n", 1)[1].split("\n## ", 1)[0]
+    examples = {"print", "d.pop(k, None)", "Base.__init__(self)", "key=lambda s: s.lower()"}
+    assert (
+        set(re.findall(r"`([^`]+)`", section))
+        == UNSUPPORTED_SYNTAX.keys() | RUNTIME_ERRORS.keys() | examples
+    )
+
+
+@pytest.mark.parametrize(
+    "code",
+    [*UNSUPPORTED_SYNTAX.values(), "async def f(xs):\n    return [x async for x in xs]"],
+)
+async def test_unsupported_syntax_prevents_execution(run_code, code):
+    registry = Registry("test", "1", extensions=[CodeMode()])
+    error = await run_code(registry, "return 1\n" + code, error=True)
+    assert error.startswith("NotImplementedError:"), error
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        *RUNTIME_ERRORS.values(),
+        ("KeyError(1)", "zero or one string"),
+        ("ValueError('a', 'b')", "zero or one string"),
+    ],
+)
+async def test_unsupported_operations(run_code, code, expected):
+    registry = Registry("test", "1", extensions=[CodeMode()])
+    error = await run_code(registry, code + "\n1", error=True)
+    assert expected in error, error
+
+
+async def test_python_subset_alternatives(run_code):
+    registry = Registry("test", "1", extensions=[CodeMode()])
+    code = """
+import re
+class Base:
+    def __init__(self):
+        self.x = 1
+class Child(Base):
+    def __init__(self):
+        Base.__init__(self)
+
+ValueError()
+KeyError("key")
+d = {"k": 2}
+[Child().x, d.pop("k", None), sorted(["B", "a"], key=lambda s: s.lower()), re.sub("a", "b", "a")]
+"""
+    assert await run_code(registry, code) == [1, 2, ["a", "B"], "b"]
 
 
 @pytest.mark.parametrize(
