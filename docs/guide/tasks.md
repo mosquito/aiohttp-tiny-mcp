@@ -131,6 +131,22 @@ Each operation returns `False` when the task does not exist or is already
 final. The first final state of a task is permanent: a late result does not
 replace a cancellation, and a late cancellation does not replace a result.
 
+## Poll external work with the current request
+
+Use `Tasks(observer=observer)` when the external service needs the caller's
+current credentials. Implement the two asynchronous methods of `TaskObserver`.
+The server checks ownership and namespace before calling either method.
+
+- `observe(ex, record)` polls once and returns a `TaskRecord`. The server calls
+  it for each read by native Tasks, task tools and Code Mode jobs. It also
+  receives final records, so it can expand a stored reference for this request.
+- `cancel(ex, record)` applies the cancellation policy and returns the winning
+  record. Use `await ex.registry.tasks.cancel(record.id, record.owner)` to
+  cancel the stored task without invoking the observer again.
+
+Use the exchange only during the callback. Bound each external call separately.
+The wait limit controls polling between calls.
+
 ## Use one client on all revisions
 
 Pass the reply from `call_tool` to `client.task()`. An immediate result gives

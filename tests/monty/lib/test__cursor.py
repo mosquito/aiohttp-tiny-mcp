@@ -215,3 +215,50 @@ async def test_for_error(monty, calls):
             return str(exc)
 
     assert await monty(program) == "The tool failed."
+
+
+async def test_item_break_is_lazy(monty, calls):
+    async def program():
+        import _cursor
+
+        cursor = _cursor.Cursor("pages", {})
+        seen = []
+        for item in cursor.items():
+            seen.append(item)
+            break
+        return [seen, cursor.next_cursor, await cursor.take(0), await cursor.next()]
+
+    assert await monty(program) == [[1], "a", [], [2]]
+    assert calls == [["pages", {}]]
+
+
+async def test_item_and_page_loops_share_progress(monty, calls):
+    async def program():
+        import _cursor
+
+        cursor = _cursor.Cursor("pages", {})
+        iterator = cursor.items()
+        first = await cursor.take(1)
+        seen = []
+        for item in iterator:
+            seen.append(item)
+            break
+        pages = [page for page in cursor]
+        return [first, seen, pages, [value for value in iterator]]
+
+    assert await monty(program) == [[1], [2], [[3], []], []]
+    assert len(calls) == 3
+
+
+async def test_item_loop_error(monty, calls):
+    async def program():
+        import _cursor
+
+        cursor = _cursor.Cursor("broken", {})
+        try:
+            return [value for value in cursor.items()]
+        except RuntimeError as exc:
+            return [str(exc), cursor.done, cursor.next_cursor]
+
+    assert await monty(program) == ["The tool failed.", False, None]
+    assert len(calls) == 1

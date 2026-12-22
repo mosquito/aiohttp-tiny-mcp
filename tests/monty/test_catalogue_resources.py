@@ -81,7 +81,14 @@ async def test_tool_signatures_and_results():
     async def echo(args: Reading) -> str:
         return args.sensor
 
+    @registry.tool
+    async def clear(args: Reading) -> None:
+        return None
+
     async with connect(registry) as client:
+        code = "import tools\n[await tools.clear(sensor='north')]"
+        cleared = await client.call_tool("code_mode", {"code": code})
+        assert json.loads(cleared.content[0].text) == ["null"]
         with patch.object(catalogue, "return_type", wraps=catalogue.return_type) as render:
             resource = await client.read_resource("code-mode://tools")
             code = 'import sandbox\nsandbox.describe("tools.update")'
@@ -92,14 +99,15 @@ async def test_tool_signatures_and_results():
     assert reply.structured_content == entries["update"]
     assert entries["update"]["signature"] == (
         "await tools.update(volumes: list[str] = ..., expected: str | None, "
-        "body: str | None = ..., status: Literal['open', 'done'] | None = ..., "
-        "mode: Literal['check', 'apply'] = ...)"
+        "body: str | None = None, status: Literal['open', 'done'] | None = None, "
+        "mode: Literal['check', 'apply'] = 'check')"
     )
     assert entries["update"]["returns"] == (
         "{items: list[{id: int, status: Literal['open', 'done'], reading: {sensor: str}}], "
         "cursor: int | None}"
     )
-    assert "returns" not in entries["echo"]
+    assert entries["echo"]["returns"] == "str"
+    assert entries["clear"]["returns"] == "Literal['null']"
 
 
 async def test_shared_and_recursive_result_types():

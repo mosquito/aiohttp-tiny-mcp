@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import copy
 import re
+from collections import Counter
+from collections.abc import Iterator, Mapping
+from types import MappingProxyType
 from typing import Annotated, Any
 
 from pydantic import BaseModel, Field
@@ -157,3 +160,78 @@ def _simplify_node(node: Any) -> Any:
             simplified[key] = prop
         node = {**node, "properties": simplified}
     return node
+
+
+JSON_TYPES: Mapping[str, str] = MappingProxyType(
+    {
+        "string": "str",
+        "integer": "int",
+        "number": "float",
+        "boolean": "bool",
+        "null": "None",
+        "array": "list",
+        "object": "dict",
+    }
+)
+
+
+def references(node: Any) -> Iterator[str]:
+    """Find references in the schema without following them."""
+    if isinstance(node, dict):
+        if isinstance(ref := node.get("$ref"), str):
+            yield ref
+        for value in node.values():
+            yield from references(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from references(item)
+
+
+def return_type(schema: dict[str, Any], *, paged: bool = False) -> str:
+    """Expand single references and name shared or recursive types."""
+    definitions = schema.get("$defs", {})
+    counts = Counter(references(schema)) if definitions else {}
+    shared = {key: value for key, value in definitions.items() if counts[f"#/$defs/{key}"] > 1}
+
+    def render(node: dict[str, Any] | bool) -> str:
+        if isinstance(node, bool):
+            return "Any" if node else "Never"
+        if ref := node.get("$ref"):
+            if not ref.startswith("#/$defs/"):
+                return "Any"
+            name = ref.removeprefix("#/$defs/")
+            return name if name in shared else render(definitions.get(name, {}))
+        if "const" in node:
+            return f"Literal[{node['const']!r}]"
+        if "enum" in node:
+            return f"Literal[{', '.join(map(repr, node['enum']))}]"
+        choices = node.get("anyOf") or node.get("oneOf")
+        if choices:
+            return " | ".join(map(render, choices))
+        if parts := node.get("allOf"):
+            return " & ".join(map(render, parts))
+        kind = node.get("type")
+        if isinstance(kind, list):
+            return " | ".join(JSON_TYPES.get(item, "Any") for item in kind)
+        if kind == "array":
+            if items := node.get("prefixItems"):
+                return "[" + ", ".join(map(render, items)) + "]"
+            return f"list[{render(node.get('items', {}))}]"
+        if kind == "object":
+            if properties := node.get("properties"):
+                fields = (f"{key}: {render(value)}" for key, value in properties.items())
+                return "{" + ", ".join(fields) + "}"
+            values = list(node.get("patternProperties", {}).values())
+            if isinstance(extra := node.get("additionalProperties"), dict):
+                values.append(extra)
+            if values:
+                return f"dict[str, {' | '.join(map(render, values))}]"
+        return JSON_TYPES.get(kind, "Any")
+
+    if paged:
+        item = schema.get("properties", {}).get("items", {}).get("items", {})
+        lines = [f"Cursor[{render(item)}]"]
+    else:
+        lines = [render(schema)]
+    lines.extend(f"type {name} = {render(node)}" for name, node in shared.items())
+    return "\n".join(lines)

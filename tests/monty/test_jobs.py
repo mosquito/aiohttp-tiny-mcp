@@ -1,6 +1,9 @@
 import asyncio
 import json
 import re
+import sys
+import typing
+from dataclasses import replace
 
 import pytest
 from pydantic import BaseModel
@@ -9,6 +12,7 @@ from aiohttp_tiny_mcp import (
     AdapterSet,
     CallToolResult,
     Client,
+    ClientTask,
     Exchange,
     Failure,
     FailureKind,
@@ -359,16 +363,38 @@ errors
     assert first == second and message in first
 
 
-async def test_task_without_an_issuing_tool_is_unavailable(run_code):
-    registry = Registry("test", "1", extensions=[Tasks(), CodeMode()])
+@pytest.mark.parametrize("action", ["wait", "cancel"])
+async def test_task_without_an_issuing_tool_is_unavailable(run_code, action):
+    work = ExternalWork()
+    registry = Registry("test", "1", extensions=[Tasks(observer=work), CodeMode()])
     reports(registry, [])
     other = await registry.tasks.open()
     await registry.tasks.set_result(other.id, "unrelated")
     code = f"""
 from tasks import Job
-await Job(id={other.id!r}).wait()
+await Job(id={other.id!r}).{action}()
 """
     assert "Job unavailable." in await run_code(registry, code, error=True)
+    assert not work.reads and not work.cancellations
+
+
+async def test_completed_job_reads_the_store_once(run_code, monkeypatch):
+    registry = Registry("test", "1", extensions=[Tasks(), CodeMode()])
+    reports(registry, [])
+    tasks = registry.tasks
+    record = await tasks.open(tool="build")
+    await tasks.set_result(record.id, "done")
+    reads = []
+    get = tasks.store.get
+
+    async def count(key):
+        reads.append(key)
+        return await get(key)
+
+    monkeypatch.setattr(tasks.store, "get", count)
+    code = f"from tasks import Job\nawait Job(id={record.id!r}).wait()"
+    assert await run_code(registry, code) == "done"
+    assert reads.count(tasks.key(record.id)) == 1
 
 
 @pytest.mark.parametrize("native", [True, False])
@@ -613,3 +639,227 @@ except ToolError as exc:
         "The program reached its call limit.",
     ]
     assert started == ["first", "second"]
+
+
+class ExternalWork:
+    def __init__(self):
+        self.reads = []
+        self.cancellations = []
+
+    async def observe(self, ex, record):
+        key = ex.request.headers["X-Key"]
+        self.reads.append(key)
+        if key == "pending":
+            return record
+        tasks = ex.registry.tasks
+        if not record.status.is_final():
+            await tasks.set_result(record.id, "reference")
+            record = await tasks.read(record.id, record.owner)
+        return replace(record, result=CallToolResult.of(key).wire())
+
+    async def cancel(self, ex, record):
+        self.cancellations.append(ex.request.headers["X-Key"])
+        tasks = ex.registry.tasks
+        await tasks.set_result(record.id, "reference")
+        return await tasks.cancel(record.id, record.owner)
+
+
+@pytest.mark.parametrize("native", [True, False])
+async def test_request_observer(native):
+    work = ExternalWork()
+    registry = Registry("test", "1", extensions=[Tasks(observer=work, max_wait=0.02), CodeMode()])
+    ids = []
+    queue(registry, ids)
+    adapter = pick("2026-07-28")
+    extensions = {TASKS_EXTENSION: {}} if native else {}
+    async with serving(registry) as url:
+        async with Client(url, adapter, headers={"X-Key": "first"}) as client:
+            reply = await client.call_tool(
+                "code_mode",
+                {
+                    "code": """
+import tools
+job = await tools.start()
+other = await tools.start()
+denied = await tools.start(name="owner")
+try:
+    await denied.wait()
+except ToolError as exc:
+    error = str(exc)
+[await job.wait(), error]
+"""
+                },
+            )
+            assert reply.structured_content == ["first", "Job unavailable."]
+            assert work.reads == ["first"]
+            assert (await registry.tasks.read(ids[0])).result == CallToolResult.of(
+                "reference"
+            ).wire()
+        async with Client(url, adapter, headers={"X-Key": "pending"}) as client:
+            reply = await asyncio.wait_for(
+                client.call_tool("mcp_task_get", {"task_id": ids[1], "state": True, "wait": 10}), 1
+            )
+            assert reply.structured_content["status"] == "working"
+            assert work.reads == ["first", "pending", "pending"]
+        async with Client(url, adapter, extensions=extensions, headers={"X-Key": "next"}) as client:
+            state = await ClientTask(ids[0], client, native).get()
+            assert state.result == CallToolResult.of("next")
+            await ClientTask(ids[1], client, native).cancel()
+            assert work.cancellations == ["next"]
+            assert (await registry.tasks.read(ids[1])).status == TaskStatus.COMPLETED
+            reply = await client.call_tool(
+                "code_mode",
+                {
+                    "code": """
+import tools
+job = await tools.start()
+await job.cancel()
+await job.wait()
+"""
+                },
+            )
+            assert reply.structured_content == "next"
+            assert work.cancellations == ["next", "next"]
+
+
+async def test_job_handle_metadata():
+    registry = Registry("test", "1", extensions=[Tasks(), CodeMode()])
+
+    @registry.tool
+    async def submit(args: Item, ex: Exchange) -> TaskMaybe[Item]:
+        if args.name == "now":
+            return args
+        handle = await ex.create_task_handle()
+        if args.name == "pending":
+            return handle
+        await registry.tasks.set_result(handle.task_id, args)
+        return handle.model_copy(update={"_meta": {"ref": args.name}})
+
+    code = """
+import asyncio, tools
+from tasks import Job
+one, two = await asyncio.gather(tools.submit(name="one"), tools.submit(name="two"))
+values = await asyncio.gather(one.wait(), two.wait())
+saved = Job(id=one.id)
+pending = await tools.submit(name="pending")
+pending.meta["id"] = one.id
+await pending.cancel()
+try:
+    await pending.wait()
+except ToolError as exc:
+    error = str(exc)
+[one.meta, two.meta, values, saved.meta, await saved.wait(),
+ await tools.submit(name="now"), "cancel" in error.lower()]
+"""
+    async with (
+        serving(registry) as url,
+        Client(url, pick("2026-07-28"), extensions={TASKS_EXTENSION: {}}) as client,
+    ):
+        reply = await client.call_tool("code_mode", {"code": code})
+        assert reply.structured_content == [
+            {"ref": "one"},
+            {"ref": "two"},
+            [{"name": "one"}, {"name": "two"}],
+            {},
+            {"name": "one"},
+            {"name": "now"},
+            True,
+        ]
+        native = await client.call_tool("submit", {"name": "native"})
+        assert native["_meta"]["ref"] == "native"
+
+
+@pytest.mark.parametrize("native", [True, False])
+async def test_conditional_job_discovery(native):
+    class Launch(BaseModel):
+        wait: bool = False
+        limit: int = 0
+
+    class Poll(BaseModel):
+        wait: float = 2.5
+
+    class Metadata(BaseModel):
+        ref: str
+        spid: int
+
+    registry = Registry("test", "1", extensions=[Tasks(tools=False), CodeMode()])
+
+    @registry.tool(job_meta=Metadata)
+    async def start(args: Launch) -> Item | TaskHandle[dict[str, int]]:
+        """May return a task with wait=false."""
+        return Item()
+
+    @registry.tool
+    async def poll(args: Poll) -> dict:
+        return {}
+
+    @registry.tool
+    async def choose(args: Launch) -> TaskMaybe[Item | str]:
+        return Item()
+
+    @registry.tool
+    async def unknown(args: Launch) -> TaskHandle:
+        raise NotImplementedError
+
+    extensions = {TASKS_EXTENSION: {}} if native else {}
+    async with (
+        serving(registry) as url,
+        Client(url, pick("2026-07-28"), extensions=extensions) as client,
+    ):
+        direct = {tool.name: tool for tool in await client.list_tools()}
+        props = direct["start"].input_schema["properties"]
+        assert props["wait"]["default"] is False
+        assert props["limit"]["default"] == 0
+        assert ("unknown" in direct) is native
+        assert "wait=false" in direct["start"].description
+        assert ("{ref: str, spid: int}" in direct["start"].description) is native
+        reply = await client.call_tool(
+            "code_mode",
+            {
+                "code": """
+import sandbox
+[sandbox.describe("tools." + name) for name in ["start", "poll", "choose", "unknown"]]
+"""
+            },
+        )
+        start, poll, choose, unknown = reply.structured_content
+        assert "wait: bool = False, limit: int = 0" in start["signature"]
+        assert "wait=false" in start["description"]
+        assert start["job_meta"] == "{ref: str, spid: int}"
+        assert start["immediate_result"] == "{name: str}"
+        assert start["job_result"] == "dict[str, int]"
+        assert "wait: float = 2.5" in poll["signature"]
+        assert poll["returns"] == "dict"
+        assert "job_meta" not in poll
+        assert choose["immediate_result"] == choose["job_result"] == "{name: str} | str"
+        assert unknown["job_result"] == "Any"
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="PEP 695 requires Python 3.12")
+async def test_named_union_preserves_immediate_and_final_results(run_code):
+    class Handle(BaseModel):
+        spid: int
+
+    SubmissionResult = typing.TypeAliasType("SubmissionResult", Handle | Item)
+    registry = Registry("test", "1", extensions=[Tasks(), CodeMode()])
+
+    @registry.tool
+    async def same(args: Item) -> TaskMaybe[SubmissionResult]:
+        return args
+
+    @registry.tool
+    async def distinct(args: Item) -> TaskHandle[Item] | SubmissionResult:
+        return args
+
+    same_entry, distinct_entry = await run_code(
+        registry,
+        """
+import sandbox
+[sandbox.describe("tools.same"), sandbox.describe("tools.distinct")]
+""",
+    )
+    for entry in (same_entry, distinct_entry):
+        assert entry["immediate_result"] == "{spid: int} | {name: str}"
+        assert entry["returns"] == "{spid: int} | {name: str} | Job"
+    assert same_entry["job_result"] == same_entry["immediate_result"]
+    assert distinct_entry["job_result"] == "{name: str}"

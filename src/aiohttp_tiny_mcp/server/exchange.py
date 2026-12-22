@@ -109,6 +109,7 @@ class Exchange:
         self.task_call = False
         #: True while the client of the current call can read a task.
         self.task_readable = False
+        self.task_tools: set[str] | None = None
         #: The ids of the tasks that the handler created in the current run.
         self.run_tasks: list[str] = []
 

@@ -7,6 +7,7 @@ read the task with the tool `mcp_task_get`, which the extension declares.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -146,7 +147,7 @@ async def mcp_task_get(args: TaskGet, ex: Exchange) -> CallToolResult:
     Returns the tool result or pending questions for mcp_task_update.
     Set wait to wait for a result or a question. Other states give a tool error.
     """
-    record = await ex.registry.tasks.wait(args.task_id, owner_of(ex), args.wait)
+    record = await ex.registry.tasks.wait(args.task_id, owner_of(ex), args.wait, exchange=ex)
     if args.state or record.status is TaskStatus.INPUT_REQUIRED:
         return CallToolResult.of(record.state())
     return task_result(record, ex)
@@ -167,7 +168,7 @@ async def mcp_task_cancel(args: TaskCancel, ex: Exchange) -> str:
 
     A task that is already complete stays complete, and its result stays readable.
     """
-    record = await ex.registry.tasks.cancel(args.task_id, owner_of(ex))
+    record = await ex.registry.tasks.cancel(args.task_id, owner_of(ex), exchange=ex)
     if record.status is TaskStatus.CANCELLED:
         return f"Task {record.id} is cancelled."
     return f"Task {record.id} is already {record.status}. It was not cancelled."
@@ -179,8 +180,12 @@ def handle_result(handle: TaskHandle[Any], ex: Exchange) -> CallToolResult:
         f"Task {handle.task_id} started. To get the result, call mcp_task_get with "
         f'task_id="{handle.task_id}" and wait={suggested_wait(ex)}.'
     )
+    wire = handle.wire()
+    content = [TextContent(text=text)]
+    if ex.adapter.version < "2025-06-18" and "_meta" in wire:
+        content.append(TextContent(text=json.dumps(wire)))
     return CallToolResult(
-        content=[TextContent(text=text)],
-        structured_content=handle.wire(),
+        content=content,
+        structured_content=wire,
         meta=Meta.model_validate({TASK_ID_KEY: handle.task_id}),
     )
